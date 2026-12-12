@@ -1,0 +1,14 @@
+*.db
+*.db-wal
+*.db-shm
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.muse-memory-kb.tmp.*
+.*.tmp.*
+dist/
+build/
+*.egg-info/
+.venv/
+venv/
