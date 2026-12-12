@@ -159,6 +159,21 @@ class MuseMemoryKBTests(unittest.TestCase):
         sec_idx = next(i for i, l in enumerate(lines, 1) if l.startswith("## Sec"))
         self.assertEqual(start, sec_idx)
 
+    def test_frontmatter_not_in_section_bodies(self):
+        root = os.path.join(self.tmp, "generic")
+        os.makedirs(root)
+        content = "---\nstatus: draft\n---\n\n# T\n\n## Sec\n\nbody text\n"
+        self._write("fm.md", content, muse_root=root)
+        mkb.build(root, self.db, "generic")
+        con = sqlite3.connect(self.db)
+        bodies = [r[0] for r in con.execute("SELECT body FROM sections")]
+        con.close()
+        self.assertTrue(bodies)
+        for b in bodies:
+            self.assertNotIn("status: draft", b)
+            self.assertNotIn("---", b.splitlines()[0] if b.splitlines() else "")
+        self.assertEqual(mkb.search(self.db, "status"), [])
+
     def test_empty_db_stats(self):
         root = os.path.join(self.tmp, "muse")
         os.makedirs(root)

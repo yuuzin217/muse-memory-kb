@@ -105,8 +105,14 @@ def _in_code_fence(line: str, fence: str | None) -> tuple[str | None, bool]:
     return fence, True
 
 
-def split_sections(text: str) -> list[tuple[str, int, int, str]]:
-    """Return (title, start_line, end_line, body). Preamble uses empty title."""
+def split_sections(
+    text: str, skip_first_lines: int = 0
+) -> list[tuple[str, int, int, str]]:
+    """Return (title, start_line, end_line, body). Preamble uses empty title.
+
+    Lines up to skip_first_lines (e.g. a frontmatter block) are excluded from
+    every section body, while line numbers stay relative to the original file.
+    """
     lines = text.splitlines()
     sections: list[tuple[str, int, int, list[str]]] = []
     cur_title = ""
@@ -121,6 +127,9 @@ def split_sections(text: str) -> list[tuple[str, int, int, str]]:
         cur_lines = []
 
     for i, line in enumerate(lines, start=1):
+        if i <= skip_first_lines:
+            cur_start = i + 1
+            continue
         inside_before = fence is not None
         fence, inside = _in_code_fence(line, fence)
         if (
@@ -303,9 +312,9 @@ def _build_into_connection(
             rel_path = name
             with open(p, encoding="utf-8", errors="replace") as f:
                 text = f.read()
-            _, body, _ = parse_frontmatter_and_body(text)
+            _, body, fm_lines = parse_frontmatter_and_body(text)
             title = document_title(body, rel_path)
-            sections = split_sections(text)
+            sections = split_sections(text, skip_first_lines=fm_lines)
             nf, ns = _insert_document(con, rel_path, title, date, {}, sections)
             n_files += nf
             n_secs += ns
@@ -315,9 +324,9 @@ def _build_into_connection(
             rel_path = os.path.relpath(p, folder)
             with open(p, encoding="utf-8", errors="replace") as f:
                 text = f.read()
-            meta, body, _ = parse_frontmatter_and_body(text)
+            meta, body, fm_lines = parse_frontmatter_and_body(text)
             title = document_title(body, rel_path)
-            sections = split_sections(text)
+            sections = split_sections(text, skip_first_lines=fm_lines)
             if not sections and not body.strip():
                 sections = []  # frontmatter-only: docs row only
             nf, ns = _insert_document(con, rel_path, title, None, meta, sections)
