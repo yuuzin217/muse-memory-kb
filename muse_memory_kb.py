@@ -688,6 +688,9 @@ def main(argv: list[str] | None = None) -> None:
     except MuseMemoryKBError as e:
         _emit_error(str(e), as_json)
         raise SystemExit(1) from e
+    except sqlite3.Error as e:
+        _emit_error(f"SQLite error: {e}", as_json)
+        raise SystemExit(1) from e
 
 
 if __name__ == "__main__":
