@@ -33,13 +33,43 @@ class MuseMemoryKBError(Exception):
     """Operational error (schema mismatch, missing FTS, invalid input, etc.)."""
 
 
-def _require_sqlite3() -> None:
+def _emit_error(message: str, as_json: bool) -> None:
+    if as_json:
+        sys.stderr.write(json.dumps({"error": message}, ensure_ascii=False) + "\n")
+    else:
+        sys.stderr.write(message + "\n")
+
+
+def _argv_wants_json(argv: list[str] | None) -> bool:
+    return "--json" in (argv if argv is not None else sys.argv[1:])
+
+
+def _require_sqlite3(*, as_json: bool = False) -> None:
     if sqlite3 is None:
-        sys.stderr.write(
-            "This tool requires Python's sqlite3 module (SQLite with FTS5).\n"
-            "Install a full Python build or use a standalone CPython that includes sqlite3.\n"
+        msg = (
+            "This tool requires Python's sqlite3 module (SQLite with FTS5). "
+            "Install a full Python build or use a standalone CPython that "
+            "includes sqlite3."
         )
+        _emit_error(msg, as_json)
         sys.exit(1)
+
+
+def _readonly_authorizer(
+    action: int, arg1: str | None, arg2: str | None, _dbname: str, _source: str
+) -> int:
+    assert sqlite3 is not None
+    if action == sqlite3.SQLITE_PRAGMA:
+        if arg2 not in (None, "", "0", 0):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+    if action in (
+        sqlite3.SQLITE_SELECT,
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_FUNCTION,
+    ):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
 
 
 def _check_fts_trigram() -> None:
@@ -73,6 +103,7 @@ def connect_readonly(dbpath: str) -> sqlite3.Connection:
     _check_fts_trigram()
     con = sqlite3.connect(_db_uri_readonly(dbpath), uri=True)
     con.row_factory = sqlite3.Row
+    con.set_authorizer(_readonly_authorizer)
     _ensure_schema_version(con)
     return con
 
@@ -91,18 +122,63 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _in_code_fence(line: str, fence: str | None) -> tuple[str | None, bool]:
+_FENCE_LINE = re.compile(r"^( {0,3})([`~]+)(.*)$")
+
+
+def _fence_run_info(run: str) -> tuple[str, int] | None:
+    if len(run) < 3:
+        return None
+    ch = run[0]
+    if run != ch * len(run):
+        return None
+    return ch, len(run)
+
+
+def _same_line_fence_close(ch: str, open_len: int, after_open: str) -> bool:
+    """True if a valid closing fence exists on the same line as the opener."""
+    rest = after_open
+    while rest:
+        m = re.match(r"^[ \t]*([`~]+)", rest)
+        if not m:
+            return False
+        run = m.group(1)
+        info = _fence_run_info(run)
+        if info and info[0] == ch and info[1] >= open_len:
+            tail = rest[m.end() :]
+            if not tail.strip():
+                return True
+            return False
+        rest = rest[m.end() :]
+    return False
+
+
+def _in_code_fence(
+    line: str, fence: tuple[str, int] | None
+) -> tuple[tuple[str, int] | None, bool]:
     """Update fence state; return (new_fence, was_inside_before_processing_line)."""
-    stripped = line.strip()
+    m = _FENCE_LINE.match(line)
+    if not m:
+        return fence, fence is not None
+    _, run, after = m.groups()
+    info = _fence_run_info(run)
     if fence is None:
-        if stripped.startswith("```"):
-            return stripped[:3], False
-        if stripped.startswith("~~~"):
-            return stripped[:3], False
-        return None, False
-    if stripped.startswith(fence):
-        return None, True
-    return fence, True
+        if info is None:
+            return None, False
+        ch, ln = info
+        if _same_line_fence_close(ch, ln, after):
+            return None, False
+        if re.search(r"[`~]{3,}", after):
+            return None, False
+        return (ch, ln), False
+    ch, open_len = fence
+    if info is None or info[0] != ch:
+        return fence, True
+    _, close_len = info
+    if close_len < open_len:
+        return fence, True
+    if after.strip():
+        return fence, True
+    return None, True
 
 
 def split_sections(
@@ -118,7 +194,7 @@ def split_sections(
     cur_title = ""
     cur_start = 1
     cur_lines: list[str] = []
-    fence: str | None = None
+    fence: tuple[str, int] | None = None
 
     def flush(end_line: int) -> None:
         nonlocal cur_title, cur_start, cur_lines
@@ -150,6 +226,11 @@ def split_sections(
 
     out: list[tuple[str, int, int, str]] = []
     for title, start, end, body_lines in sections:
+        if body_lines and body_lines[0].startswith("## "):
+            heading_text = body_lines[0][3:].strip()
+            body_only = "\n".join(body_lines[1:])
+            if not heading_text and not body_only.strip():
+                continue
         body = "\n".join(body_lines)
         if body.strip():
             out.append((title, start, end, body))
@@ -159,7 +240,7 @@ def split_sections(
 def _parse_scalar(value: str) -> Any:
     v = value.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
-        v = v[1:-1]
+        return v[1:-1]
     lower = v.lower()
     if lower == "true":
         return True
@@ -172,31 +253,65 @@ def _parse_scalar(value: str) -> Any:
     return v
 
 
+def _fm_line_valid(line: str) -> bool:
+    if not line.strip():
+        return True
+    if line.startswith((" ", "\t")):
+        return True
+    stripped = line.lstrip()
+    if stripped.startswith("#"):
+        return True
+    if ":" in line:
+        key, _ = line.split(":", 1)
+        if key.strip():
+            return True
+    return False
+
+
 def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
     """meta, body_after_fm, fm_line_count (lines consumed at file start incl. closing ---)."""
-    if not text.startswith("---"):
+    lines = text.splitlines()
+    if not lines:
         return {}, text, 0
-    end = text.find("\n---", 3)
-    if end == -1:
+    if lines[0].strip("\r\n").strip() != "---":
         return {}, text, 0
-    fm_block = text[3:end]
-    rest = text[end + 4 :]
-    if rest.startswith("\r\n"):
-        rest = rest[2:]
-    elif rest.startswith("\n"):
-        rest = rest[1:]
+    close_idx: int | None = None
+    for i in range(1, len(lines)):
+        if lines[i].strip("\r\n").strip() == "---":
+            close_idx = i
+            break
+    if close_idx is None:
+        return {}, text, 0
+    for line in lines[1:close_idx]:
+        if not _fm_line_valid(line):
+            return {}, text, 0
     meta: dict[str, Any] = {}
-    for line in fm_block.splitlines():
+    for line in lines[1:close_idx]:
+        if not line.strip():
+            continue
+        if line.startswith((" ", "\t")):
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
         if ":" not in line:
             continue
         k, v = line.split(":", 1)
-        meta[k.strip()] = _parse_scalar(v)
-    fm_lines = fm_block.count("\n") + 1 + 1  # opening --- line + content + closing ---
-    return meta, rest, fm_lines
+        k = k.strip()
+        if not k:
+            continue
+        meta[k] = _parse_scalar(v)
+    body = "\n".join(lines[close_idx + 1 :])
+    return meta, body, close_idx + 1
 
 
 def document_title(body: str, path: str) -> str:
+    fence: tuple[str, int] | None = None
     for line in body.splitlines():
+        inside_before = fence is not None
+        fence, inside = _in_code_fence(line, fence)
+        if inside_before or inside:
+            continue
         if line.startswith("# "):
             return line[2:].strip()
     base = os.path.basename(path)
@@ -231,9 +346,21 @@ def _collect_generic_files(folder: str) -> list[str]:
     for root, dirs, files in os.walk(folder, topdown=True, followlinks=False):
         dirs[:] = sorted(d for d in dirs if not _should_skip_dir(d))
         for name in sorted(files):
-            if name.endswith(".md"):
-                paths.append(os.path.join(root, name))
+            if not name.endswith(".md"):
+                continue
+            p = os.path.join(root, name)
+            if os.path.islink(p):
+                continue
+            paths.append(p)
     return paths
+
+
+def _read_text_file(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError as e:
+        raise MuseMemoryKBError(f"Cannot read {path}: {e}") from e
 
 
 def _init_schema(con: sqlite3.Connection) -> None:
@@ -310,20 +437,18 @@ def _build_into_connection(
             name = os.path.basename(p)
             date = name[:-3]
             rel_path = name
-            with open(p, encoding="utf-8", errors="replace") as f:
-                text = f.read()
-            _, body, fm_lines = parse_frontmatter_and_body(text)
+            text = _read_text_file(p)
+            meta, body, fm_lines = parse_frontmatter_and_body(text)
             title = document_title(body, rel_path)
             sections = split_sections(text, skip_first_lines=fm_lines)
-            nf, ns = _insert_document(con, rel_path, title, date, {}, sections)
+            nf, ns = _insert_document(con, rel_path, title, date, meta, sections)
             n_files += nf
             n_secs += ns
     else:
         files = _collect_generic_files(folder)
         for p in files:
             rel_path = os.path.relpath(p, folder)
-            with open(p, encoding="utf-8", errors="replace") as f:
-                text = f.read()
+            text = _read_text_file(p)
             meta, body, fm_lines = parse_frontmatter_and_body(text)
             title = document_title(body, rel_path)
             sections = split_sections(text, skip_first_lines=fm_lines)
@@ -419,6 +544,8 @@ def search(
     raw: bool = False,
     sort: str = "rank",
 ) -> list[dict[str, Any]]:
+    if limit <= 0:
+        raise MuseMemoryKBError(f"limit must be a positive integer, got {limit}")
     if sort not in ("rank", "date"):
         raise MuseMemoryKBError(f"Invalid sort: {sort!r} (use rank or date)")
     con = connect_readonly(db)
@@ -488,11 +615,12 @@ def _row_to_hit(row: sqlite3.Row, like_terms: list[str] | None = None) -> dict[s
     snip = (row["snip"] or "").replace("\n", " ")
     if not snip.strip():
         if like_terms:
+            lower_body = body.lower()
             for term in like_terms:
-                pos = body.find(term)
+                pos = lower_body.find(term.lower())
                 if pos >= 0:
                     start = max(0, pos - 40)
-                    snip = body[start : start + 120]
+                    snip = body[start : start + 120].replace("\n", " ")
                     break
         if not snip.strip():
             snip = body[:120]
@@ -507,7 +635,19 @@ def _row_to_hit(row: sqlite3.Row, like_terms: list[str] | None = None) -> dict[s
     }
 
 
+_SQLITE_INT_MAX = 9223372036854775807
+_SQLITE_INT_MIN = -9223372036854775808
+
+
+def _validate_section_id(section_id: int) -> None:
+    if section_id < _SQLITE_INT_MIN or section_id > _SQLITE_INT_MAX:
+        raise MuseMemoryKBError(
+            f"section_id out of range for SQLite INTEGER: {section_id}"
+        )
+
+
 def get(db: str, section_id: int) -> dict[str, Any] | None:
+    _validate_section_id(section_id)
     con = connect_readonly(db)
     try:
         row = con.execute(
@@ -569,10 +709,19 @@ def stats(db: str) -> dict[str, Any]:
         con.close()
 
 
+def _sql_value_for_json(value: Any) -> Any:
+    if isinstance(value, bytes):
+        return value.hex()
+    return value
+
+
 def cli_sql(db: str, sql: str) -> list[tuple]:
     con = connect_readonly(db)
     try:
-        cur = con.execute(sql)
+        try:
+            cur = con.execute(sql)
+        except sqlite3.Error as e:
+            raise MuseMemoryKBError(f"SQLite error: {e}") from e
         if cur.description is None:
             return []
         return [tuple(row) for row in cur.fetchall()]
@@ -580,24 +729,50 @@ def cli_sql(db: str, sql: str) -> list[tuple]:
         con.close()
 
 
-def _emit_error(message: str, as_json: bool) -> None:
-    if as_json:
-        sys.stderr.write(json.dumps({"error": message}, ensure_ascii=False) + "\n")
-    else:
-        sys.stderr.write(message + "\n")
+class _MuseMemoryKBArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args: Any, json_errors: bool = False, **kwargs: Any) -> None:
+        self._json_errors = json_errors
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> None:
+        if self._json_errors:
+            _emit_error(message, True)
+            raise SystemExit(2)
+        super().error(message)
+
+
+def _make_argument_parser(json_errors: bool) -> type[_MuseMemoryKBArgumentParser]:
+    class _Parser(_MuseMemoryKBArgumentParser):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs.setdefault("exit_on_error", False)
+            super().__init__(*args, json_errors=json_errors, **kwargs)
+
+    return _Parser
+
+
+def _positive_limit(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"invalid limit value: {value!r}") from e
+    if n <= 0:
+        raise argparse.ArgumentTypeError("limit must be a positive integer")
+    return n
 
 
 def main(argv: list[str] | None = None) -> None:
-    _require_sqlite3()
     argv = argv if argv is not None else sys.argv[1:]
-    parser = argparse.ArgumentParser(
+    json_argv = _argv_wants_json(argv)
+    _require_sqlite3(as_json=json_argv)
+    parser_cls = _make_argument_parser(json_argv)
+    parser = parser_cls(
         prog="muse-memory-kb",
         description="Index Markdown into SQLite for search → get workflows.",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=parser_cls)
 
     p_build = sub.add_parser("build", help="Rebuild index (full rebuild only)")
     p_build.add_argument("src")
@@ -616,7 +791,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_search.add_argument("db")
     p_search.add_argument("query", nargs="+", metavar="TERM")
-    p_search.add_argument("--limit", type=int, default=10)
+    p_search.add_argument("--limit", type=_positive_limit, default=10)
     p_search.add_argument("--raw", action="store_true")
     p_search.add_argument("--sort", choices=("rank", "date"), default="rank")
     p_search.add_argument("--json", action="store_true")
@@ -633,8 +808,9 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         args = parser.parse_args(argv)
-    except SystemExit as e:
-        raise SystemExit(e.code if e.code is not None else 2) from e
+    except argparse.ArgumentError as e:
+        _emit_error(str(e), json_argv)
+        raise SystemExit(2) from e
 
     as_json = getattr(args, "json", False)
     try:
@@ -690,7 +866,10 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "sql":
             rows = cli_sql(args.db, args.sql)
             if as_json:
-                print(json.dumps(rows, ensure_ascii=False))
+                encoded = [
+                    [_sql_value_for_json(c) for c in row] for row in rows
+                ]
+                print(json.dumps(encoded, ensure_ascii=False))
             else:
                 for row in rows:
                     print(" | ".join(str(c) for c in row))
@@ -700,6 +879,9 @@ def main(argv: list[str] | None = None) -> None:
     except sqlite3.Error as e:
         _emit_error(f"SQLite error: {e}", as_json)
         raise SystemExit(1) from e
+    except OSError as e:
+        _emit_error(str(e), as_json)
+        raise SystemExit(1) from e
 
 
 if __name__ == "__main__":
@@ -707,3 +889,7 @@ if __name__ == "__main__":
         main()
     except SystemExit:
         raise
+    except Exception as e:
+        as_json = _argv_wants_json(None)
+        _emit_error(str(e) or type(e).__name__, as_json)
+        raise SystemExit(1) from e
