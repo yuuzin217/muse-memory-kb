@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+import muse_memory_kb as mkb  # noqa: E402
+
+PY = os.environ.get(
+    "MUSE_MEMORY_KB_PYTHON",
+    "/home/hatch/workspace/tools/python-standalone/bin/python3",
+)
+
+
+class MuseMemoryKBTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db = os.path.join(self.tmp, "test.db")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, rel: str, content: str, *, muse_root: str | None = None) -> str:
+        base = muse_root if muse_root is not None else self.tmp
+        path = os.path.join(base, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+        return path
+
+    def test_muse_build_stats_counts(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write(
+            "2026-01-01.md",
+            "# Day one\n\n## Alpha\n\nhello 日本語テスト\n\n## Beta\n\nother\n",
+            muse_root=root,
+        )
+        self._write(
+            "2026-01-02.md",
+            "## Only section\n\ncontent\n",
+            muse_root=root,
+        )
+        out = mkb.build(root, self.db, "muse")
+        self.assertEqual(out["files"], 2)
+        st = mkb.stats(self.db)
+        self.assertEqual(st["files"], 2)
+        self.assertEqual(st["sections"], out["sections"])
+        self.assertGreaterEqual(st["sections"], 3)
+
+    def test_generic_build_meta_doc_count(self):
+        root = os.path.join(self.tmp, "generic")
+        os.makedirs(root)
+        self._write(
+            "a.md",
+            "---\nstatus: done\ncount: 3\n---\n\n# Doc A\n\n## One\n\nbody one\n",
+            muse_root=root,
+        )
+        self._write(
+            "sub/b.md",
+            "---\nstatus: open\n---\n\n## Section\n\nRedis と Python\n",
+            muse_root=root,
+        )
+        self._write(
+            "fm_only.md",
+            "---\ntitle: lonely\n---\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "generic")
+        st = mkb.stats(self.db)
+        self.assertEqual(st["files"], 3)
+        con = sqlite3.connect(self.db)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM docs").fetchone()[0], 3)
+        self.assertEqual(
+            con.execute(
+                "SELECT json_extract(meta, '$.status') FROM docs WHERE path='a.md'"
+            ).fetchone()[0],
+            "done",
+        )
+        con.close()
+
+    def test_search_japanese_partial_and_and_raw_or(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write(
+            "2026-03-01.md",
+            "## 語彙\n\n部分一致検索のサンプル文です。\n\n## Other\n\nzzz\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "muse")
+        hits = mkb.search(self.db, "部分一致")
+        self.assertTrue(any("部分" in h["snippet"] or "一致" in h["snippet"] for h in hits))
+        hits_and = mkb.search(self.db, "部分一致 サンプル")
+        self.assertGreaterEqual(len(hits_and), 1)
+        hits_or = mkb.search(self.db, "部分一致 OR zzz", raw=True)
+        self.assertGreaterEqual(len(hits_or), 2)
+
+    def test_search_two_char_like(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-04-01.md", "## T\n\nAI はここ\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        hits = mkb.search(self.db, "AI")
+        self.assertGreaterEqual(len(hits), 1)
+
+    def test_like_wildcard_escape(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write(
+            "2026-05-01.md",
+            "## With pct\n\n100% done\n\n## Plain\n\nno special\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "muse")
+        con = sqlite3.connect(self.db)
+        total = con.execute("SELECT COUNT(*) FROM sections").fetchone()[0]
+        con.close()
+        self.assertEqual(total, 2)
+        pct = mkb.search(self.db, "%", limit=100)
+        self.assertEqual(len(pct), 1)
+        self.assertIn("pct", pct[0]["title"])
+
+    def test_fence_no_split(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write(
+            "2026-06-01.md",
+            "## Real\n\n```md\n## Fake heading\n```\n\n## Second\n\ntail\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "muse")
+        con = sqlite3.connect(self.db)
+        titles = [r[0] for r in con.execute("SELECT title FROM sections ORDER BY id")]
+        con.close()
+        self.assertIn("Real", titles)
+        self.assertIn("Second", titles)
+        self.assertNotIn("Fake heading", titles)
+
+    def test_frontmatter_line_numbers(self):
+        root = os.path.join(self.tmp, "generic")
+        os.makedirs(root)
+        content = "---\nk: v\n---\n\n# T\n\n## Sec\n\nline\n"
+        self._write("num.md", content, muse_root=root)
+        mkb.build(root, self.db, "generic")
+        con = sqlite3.connect(self.db)
+        start, end = con.execute(
+            "SELECT start_line, end_line FROM sections WHERE title='Sec'"
+        ).fetchone()
+        con.close()
+        lines = content.splitlines()
+        sec_idx = next(i for i, l in enumerate(lines, 1) if l.startswith("## Sec"))
+        self.assertEqual(start, sec_idx)
+
+    def test_frontmatter_not_in_section_bodies(self):
+        root = os.path.join(self.tmp, "generic")
+        os.makedirs(root)
+        content = "---\nstatus: draft\n---\n\n# T\n\n## Sec\n\nbody text\n"
+        self._write("fm.md", content, muse_root=root)
+        mkb.build(root, self.db, "generic")
+        con = sqlite3.connect(self.db)
+        bodies = [r[0] for r in con.execute("SELECT body FROM sections")]
+        con.close()
+        self.assertTrue(bodies)
+        for b in bodies:
+            self.assertNotIn("status: draft", b)
+            self.assertNotIn("---", b.splitlines()[0] if b.splitlines() else "")
+        self.assertEqual(mkb.search(self.db, "status"), [])
+
+    def test_empty_db_stats(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        mkb.build(root, self.db, "muse")
+        st = mkb.stats(self.db)
+        self.assertEqual(st["files"], 0)
+        self.assertEqual(st["sections"], 0)
+        self.assertEqual(st["avg_section_chars"], 0)
+
+    def test_wrong_user_version(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        mkb.build(root, self.db, "muse")
+        con = sqlite3.connect(self.db)
+        con.execute("PRAGMA user_version = 0")
+        con.commit()
+        con.close()
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.search(self.db, "x")
+
+    def test_build_failure_keeps_existing_db(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-07-01.md", "## A\n\nok\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        with open(self.db, "rb") as f:
+            before = f.read()
+        missing = os.path.join(self.tmp, "nope")
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.build(missing, self.db, "muse")
+        with open(self.db, "rb") as f:
+            after = f.read()
+        self.assertEqual(before, after)
+
+    def test_cli_json_success_and_error(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-08-01.md", "## A\n\nfindme\n", muse_root=root)
+        script = str(REPO / "muse_memory_kb.py")
+        env = os.environ.copy()
+        r = subprocess.run(
+            [PY, script, "build", root, self.db, "--profile", "muse", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r.returncode, 0)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["files"], 1)
+        r2 = subprocess.run(
+            [PY, script, "search", self.db, "findme", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r2.returncode, 0)
+        hits = json.loads(r2.stdout)
+        self.assertIsInstance(hits, list)
+        r3 = subprocess.run(
+            [PY, script, "get", self.db, "99999", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r3.returncode, 1)
+        err = json.loads(r3.stderr)
+        self.assertIn("error", err)
+
+    def test_missing_sqlite3_message(self):
+        fake_dir = os.path.join(self.tmp, "fakepath")
+        os.makedirs(fake_dir)
+        with open(os.path.join(fake_dir, "sqlite3.py"), "w") as f:
+            f.write("raise ImportError('no sqlite3')\n")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = fake_dir + os.pathsep + env.get("PYTHONPATH", "")
+        r = subprocess.run(
+            [PY, str(REPO / "muse_memory_kb.py"), "--version"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sqlite3", r.stderr.lower())
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_split_sections_unit(self):
+        text = "## A\n\n```\n## inner\n```\n"
+        secs = mkb.split_sections(text)
+        self.assertEqual(len(secs), 1)
+        self.assertEqual(secs[0][0], "A")
+
+    def test_muse_skips_date_named_directory(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        os.makedirs(os.path.join(root, "2026-09-01.md"))
+        self._write("2026-09-02.md", "## OK\n\nx\n", muse_root=root)
+        out = mkb.build(root, self.db, "muse")
+        self.assertEqual(out["files"], 1)
+
+    def test_sql_readonly_denies_vacuum_and_attach(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-01-01.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        target = os.path.join(self.tmp, "leak.db")
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.cli_sql(self.db, f"VACUUM INTO '{target}'")
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.cli_sql(self.db, f"ATTACH DATABASE '{target}' AS evil")
+
+    def test_generic_skips_symlink_and_broken_symlink_ok(self):
+        root = os.path.join(self.tmp, "generic")
+        os.makedirs(root)
+        self._write("real.md", "## R\n\nreal\n", muse_root=root)
+        link = os.path.join(root, "link.md")
+        os.symlink("real.md", link)
+        ext = os.path.join(self.tmp, "outside.md")
+        with open(ext, "w", encoding="utf-8") as f:
+            f.write("## X\n\nexternal\n")
+        os.symlink(ext, os.path.join(root, "external.md"))
+        bad = os.path.join(root, "missing.md")
+        os.symlink(os.path.join(root, "nope.md"), bad)
+        out = mkb.build(root, self.db, "generic")
+        self.assertEqual(out["files"], 1)
+
+    def test_frontmatter_four_dashes_not_treated(self):
+        meta, body, n = mkb.parse_frontmatter_and_body("----\nkey: x\n---\n\n## S\n\n")
+        self.assertEqual(meta, {})
+        self.assertEqual(n, 0)
+        self.assertTrue(body.startswith("----"))
+
+    def test_frontmatter_bad_close_not_treated(self):
+        text = "---\nkey: v\n---not-close\n\n## S\n\nbody\n"
+        meta, body, n = mkb.parse_frontmatter_and_body(text)
+        self.assertEqual(meta, {})
+        self.assertEqual(n, 0)
+
+    def test_frontmatter_unicode_line_separator(self):
+        text = "---\nk: v\u2028---\n\nbody\n"
+        meta, body, n = mkb.parse_frontmatter_and_body(text)
+        self.assertEqual(meta, {"k": "v"})
+        self.assertEqual(n, 3)
+        self.assertIn("body", body)
+
+    def test_frontmatter_invalid_line_treats_as_body(self):
+        text = "---\nnot-a-key-line\n---\n\n## S\n\nx\n"
+        meta, body, n = mkb.parse_frontmatter_and_body(text)
+        self.assertEqual(meta, {})
+        self.assertEqual(n, 0)
+
+    def test_fence_four_backticks_nested(self):
+        text = "## A\n\n````\n```\n## inner\n```\n````\n"
+        secs = mkb.split_sections(text)
+        self.assertEqual(len(secs), 1)
+        self.assertEqual(secs[0][0], "A")
+        self.assertIn("## inner", secs[0][3])
+
+    def test_fence_same_line_no_open(self):
+        text = "## A\n\n``` ```inline``` text ```\n\n## B\n\ntail\n"
+        secs = mkb.split_sections(text)
+        titles = [s[0] for s in secs]
+        self.assertIn("A", titles)
+        self.assertIn("B", titles)
+
+    def test_quoted_frontmatter_scalars_stay_strings(self):
+        meta, _, _ = mkb.parse_frontmatter_and_body(
+            '---\nid: "00123"\nflag: "true"\n---\n'
+        )
+        self.assertEqual(meta["id"], "00123")
+        self.assertEqual(meta["flag"], "true")
+        self.assertIsInstance(meta["id"], str)
+
+    def test_muse_stores_frontmatter_meta(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write(
+            "2026-10-01.md",
+            "---\nmood: calm\n---\n\n# D\n\n## Sec\n\nx\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "muse")
+        con = sqlite3.connect(self.db)
+        meta = con.execute(
+            "SELECT meta FROM docs WHERE path='2026-10-01.md'"
+        ).fetchone()[0]
+        con.close()
+        self.assertEqual(json.loads(meta)["mood"], "calm")
+
+    def test_cli_sql_json_blob(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-11-01.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        script = str(REPO / "muse_memory_kb.py")
+        env = os.environ.copy()
+        r = subprocess.run(
+            [
+                PY,
+                script,
+                "sql",
+                self.db,
+                "SELECT zeroblob(4)",
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r.returncode, 0)
+        data = json.loads(r.stdout)
+        self.assertEqual(data[0][0], "00000000")
+
+    def test_get_huge_section_id_no_traceback(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-12-01.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        huge = 2**80
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.get(self.db, huge)
+        script = str(REPO / "muse_memory_kb.py")
+        r = subprocess.run(
+            [PY, script, "get", self.db, str(huge), "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("Traceback", r.stderr)
+        err = json.loads(r.stderr)
+        self.assertIn("error", err)
+
+    def test_search_limit_nonpositive(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-12-02.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.search(self.db, "x", limit=0)
+        script = str(REPO / "muse_memory_kb.py")
+        r = subprocess.run(
+            [PY, script, "search", self.db, "x", "--limit", "0", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 2)
+        err = json.loads(r.stderr)
+        self.assertIn("error", err)
+
+    def test_empty_heading_section_skipped(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write(
+            "2026-12-03.md",
+            "## Real\n\nok\n\n##    \n\n\n## Tail\n\nend\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "muse")
+        con = sqlite3.connect(self.db)
+        titles = [r[0] for r in con.execute("SELECT title FROM sections")]
+        con.close()
+        self.assertIn("Real", titles)
+        self.assertIn("Tail", titles)
+        self.assertEqual(len(titles), 2)
+
+    def test_document_title_ignores_fence_heading(self):
+        body = "```\n# Hidden\n```\n\n# Visible\n"
+        self.assertEqual(mkb.document_title(body, "x.md"), "Visible")
+
+    def test_like_snippet_case_insensitive(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write(
+            "2026-12-04.md",
+            "## T\n\nhello WORLD value\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "muse")
+        hits = mkb.search(self.db, "world")
+        self.assertGreaterEqual(len(hits), 1)
+        self.assertIn("WORLD", hits[0]["snippet"])
+        self.assertNotIn("\n", hits[0]["snippet"])
+
+    def test_cli_argparse_error_json(self):
+        script = str(REPO / "muse_memory_kb.py")
+        r = subprocess.run(
+            [PY, script, "search", "--json"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+        err = json.loads(r.stderr)
+        self.assertIn("error", err)
+
+    def test_missing_sqlite3_json(self):
+        fake_dir = os.path.join(self.tmp, "fakepath2")
+        os.makedirs(fake_dir)
+        with open(os.path.join(fake_dir, "sqlite3.py"), "w") as f:
+            f.write("raise ImportError('no sqlite3')\n")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = fake_dir + os.pathsep + env.get("PYTHONPATH", "")
+        r = subprocess.run(
+            [PY, str(REPO / "muse_memory_kb.py"), "stats", "x.db", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r.returncode, 1)
+        err = json.loads(r.stderr)
+        self.assertIn("error", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
