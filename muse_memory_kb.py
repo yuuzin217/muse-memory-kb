@@ -27,6 +27,24 @@ SCHEMA_VERSION = 1
 SNIPPET_TOKENS = 40
 DATE_FILE = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
 SKIP_DIR_NAMES = frozenset({"node_modules"})
+# PRAGMA calls that pass an argument without using '=' (e.g. table_info('docs')).
+_PRAGMA_READ_WITH_ARG = frozenset(
+    {
+        "table_info",
+        "table_xinfo",
+        "index_list",
+        "index_info",
+        "index_xinfo",
+        "foreign_key_list",
+        "foreign_key_check",
+        "database_list",
+        "table_list",
+        "compile_options",
+        "function_list",
+        "module_list",
+        "pragma_list",
+    }
+)
 
 
 class MuseMemoryKBError(Exception):
@@ -41,7 +59,10 @@ def _emit_error(message: str, as_json: bool) -> None:
 
 
 def _argv_wants_json(argv: list[str] | None) -> bool:
-    return "--json" in (argv if argv is not None else sys.argv[1:])
+    args = argv if argv is not None else sys.argv[1:]
+    if "--" in args:
+        args = args[: args.index("--")]
+    return "--json" in args
 
 
 def _require_sqlite3(*, as_json: bool = False) -> None:
@@ -60,13 +81,18 @@ def _readonly_authorizer(
 ) -> int:
     assert sqlite3 is not None
     if action == sqlite3.SQLITE_PRAGMA:
-        if arg2 not in (None, "", "0", 0):
-            return sqlite3.SQLITE_DENY
-        return sqlite3.SQLITE_OK
+        if arg2 is None or str(arg2).strip() == "":
+            return sqlite3.SQLITE_OK
+        if arg1 in _PRAGMA_READ_WITH_ARG or (
+            arg1 and str(arg1).startswith("pragma_")
+        ):
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
     if action in (
         sqlite3.SQLITE_SELECT,
         sqlite3.SQLITE_READ,
         sqlite3.SQLITE_FUNCTION,
+        sqlite3.SQLITE_RECURSIVE,
     ):
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
@@ -104,7 +130,11 @@ def connect_readonly(dbpath: str) -> sqlite3.Connection:
     con = sqlite3.connect(_db_uri_readonly(dbpath), uri=True)
     con.row_factory = sqlite3.Row
     con.set_authorizer(_readonly_authorizer)
-    _ensure_schema_version(con)
+    try:
+        _ensure_schema_version(con)
+    except Exception:
+        con.close()
+        raise
     return con
 
 
@@ -122,7 +152,7 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-_FENCE_LINE = re.compile(r"^( {0,3})([`~]+)(.*)$")
+_FENCE_LINE = re.compile(r"^( {0,3})((?:`{3,}|~{3,}))(.*)$")
 
 
 def _fence_run_info(run: str) -> tuple[str, int] | None:
@@ -165,9 +195,11 @@ def _in_code_fence(
         if info is None:
             return None, False
         ch, ln = info
-        if _same_line_fence_close(ch, ln, after):
+        if ch == "`" and "`" in after:
             return None, False
-        if re.search(r"[`~]{3,}", after):
+        if ch == "~" and "~" in after:
+            return None, False
+        if _same_line_fence_close(ch, ln, after):
             return None, False
         return (ch, ln), False
     ch, open_len = fence
@@ -240,7 +272,9 @@ def split_sections(
 def _parse_scalar(value: str) -> Any:
     v = value.strip()
     if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
-        return v[1:-1]
+        inner = v[1:-1]
+        if v[0] not in inner:
+            return inner
     lower = v.lower()
     if lower == "true":
         return True
@@ -285,22 +319,64 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
     for line in lines[1:close_idx]:
         if not _fm_line_valid(line):
             return {}, text, 0
-    meta: dict[str, Any] = {}
+    has_fm_key = False
     for line in lines[1:close_idx]:
         if not line.strip():
             continue
         if line.startswith((" ", "\t")):
             continue
+        if line.lstrip().startswith("#"):
+            continue
+        if ":" in line:
+            key_part, _ = line.split(":", 1)
+            if key_part.strip():
+                has_fm_key = True
+                break
+    if not has_fm_key:
+        return {}, text, 0
+    meta: dict[str, Any] = {}
+    i = 1
+    while i < close_idx:
+        line = lines[i]
+        if not line.strip():
+            i += 1
+            continue
+        if line.startswith((" ", "\t")):
+            i += 1
+            continue
         stripped = line.lstrip()
         if stripped.startswith("#"):
+            i += 1
             continue
         if ":" not in line:
+            i += 1
             continue
         k, v = line.split(":", 1)
         k = k.strip()
         if not k:
+            i += 1
+            continue
+        if not v.strip():
+            items: list[Any] = []
+            j = i + 1
+            while j < close_idx:
+                nxt = lines[j]
+                if not nxt.strip():
+                    j += 1
+                    continue
+                if not nxt.startswith((" ", "\t")):
+                    break
+                item = nxt.strip()
+                if item.startswith("- "):
+                    items.append(_parse_scalar(item[2:]))
+                    j += 1
+                    continue
+                break
+            meta[k] = items if items else _parse_scalar(v)
+            i = j
             continue
         meta[k] = _parse_scalar(v)
+        i += 1
     body = "\n".join(lines[close_idx + 1 :])
     return meta, body, close_idx + 1
 
@@ -328,6 +404,8 @@ def _collect_muse_files(folder: str) -> list[str]:
         if not DATE_FILE.match(name):
             continue
         p = os.path.join(folder, name)
+        if os.path.islink(p):
+            continue
         if os.path.isfile(p):
             paths.append(p)
     return paths
@@ -357,7 +435,7 @@ def _collect_generic_files(folder: str) -> list[str]:
 
 def _read_text_file(path: str) -> str:
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             return f.read()
     except OSError as e:
         raise MuseMemoryKBError(f"Cannot read {path}: {e}") from e
@@ -468,7 +546,7 @@ def _atomic_replace_db(tmp_path: str, dbpath: str) -> None:
     mode = 0o644
     if os.path.exists(dbpath):
         mode = os.stat(dbpath).st_mode & 0o777
-        os.chmod(tmp_path, mode)
+    os.chmod(tmp_path, mode)
     os.replace(tmp_path, dbpath)
     for suffix in ("-wal", "-shm"):
         side = dbpath + suffix
@@ -480,6 +558,8 @@ def _atomic_replace_db(tmp_path: str, dbpath: str) -> None:
 
 
 def build(src: str, db: str, profile: str) -> dict[str, Any]:
+    if profile not in ("muse", "generic"):
+        raise MuseMemoryKBError(f"Unknown profile: {profile!r} (use muse or generic)")
     _check_fts_trigram()
     folder = os.path.abspath(src)
     # Validate source exists before touching output DB
@@ -546,27 +626,36 @@ def search(
 ) -> list[dict[str, Any]]:
     if limit <= 0:
         raise MuseMemoryKBError(f"limit must be a positive integer, got {limit}")
+    if limit > _SQLITE_INT_MAX:
+        raise MuseMemoryKBError(
+            f"limit exceeds SQLite INTEGER maximum ({_SQLITE_INT_MAX}): {limit}"
+        )
+    if raw and not query.strip():
+        return []
     if sort not in ("rank", "date"):
         raise MuseMemoryKBError(f"Invalid sort: {sort!r} (use rank or date)")
     con = connect_readonly(db)
     try:
-        if _needs_like_fallback(query, raw):
-            return _search_like(con, query, limit, sort)
-        match = query if raw else _fts_phrase_and_match(query)
-        order = _order_clause(sort, fts=True)
-        sql = f"""
-            SELECT s.id, d.date, d.path, s.title, s.start_line, s.end_line,
-                   snippet(sections_fts, 1, '<<', '>>', '…', {SNIPPET_TOKENS}) AS snip,
-                   s.body
-            FROM sections_fts f
-            JOIN sections s ON s.id = f.rowid
-            JOIN docs d ON d.id = s.doc_id
-            WHERE sections_fts MATCH ?
-            {order}
-            LIMIT ?
-        """
-        rows = con.execute(sql, (match, limit)).fetchall()
-        return [_row_to_hit(r) for r in rows]
+        try:
+            if _needs_like_fallback(query, raw):
+                return _search_like(con, query, limit, sort)
+            match = query if raw else _fts_phrase_and_match(query)
+            order = _order_clause(sort, fts=True)
+            sql = f"""
+                SELECT s.id, d.date, d.path, s.title, s.start_line, s.end_line,
+                       snippet(sections_fts, 1, '<<', '>>', '…', {SNIPPET_TOKENS}) AS snip,
+                       s.body
+                FROM sections_fts f
+                JOIN sections s ON s.id = f.rowid
+                JOIN docs d ON d.id = s.doc_id
+                WHERE sections_fts MATCH ?
+                {order}
+                LIMIT ?
+            """
+            rows = con.execute(sql, (match, limit)).fetchall()
+            return [_row_to_hit(r) for r in rows]
+        except sqlite3.Error as e:
+            raise MuseMemoryKBError(f"SQLite error: {e}") from e
     finally:
         con.close()
 
@@ -757,12 +846,35 @@ def _positive_limit(value: str) -> int:
         raise argparse.ArgumentTypeError(f"invalid limit value: {value!r}") from e
     if n <= 0:
         raise argparse.ArgumentTypeError("limit must be a positive integer")
+    if n > _SQLITE_INT_MAX:
+        raise argparse.ArgumentTypeError(
+            f"limit exceeds SQLite INTEGER maximum ({_SQLITE_INT_MAX})"
+        )
     return n
 
 
 def main(argv: list[str] | None = None) -> None:
     argv = argv if argv is not None else sys.argv[1:]
     json_argv = _argv_wants_json(argv)
+    try:
+        _main_impl(argv, json_argv)
+    except SystemExit:
+        raise
+    except MuseMemoryKBError as e:
+        _emit_error(str(e), json_argv)
+        raise SystemExit(1) from e
+    except sqlite3.Error as e:
+        _emit_error(f"SQLite error: {e}", json_argv)
+        raise SystemExit(1) from e
+    except OSError as e:
+        _emit_error(str(e), json_argv)
+        raise SystemExit(1) from e
+    except Exception as e:
+        _emit_error(str(e) or type(e).__name__, json_argv)
+        raise SystemExit(1) from e
+
+
+def _main_impl(argv: list[str], json_argv: bool) -> None:
     _require_sqlite3(as_json=json_argv)
     parser_cls = _make_argument_parser(json_argv)
     parser = parser_cls(
@@ -813,83 +925,66 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(2) from e
 
     as_json = getattr(args, "json", False)
-    try:
-        if args.command == "build":
-            out = build(args.src, args.db, args.profile)
-            if as_json:
-                print(json.dumps(out, ensure_ascii=False))
-            else:
+    if args.command == "build":
+        out = build(args.src, args.db, args.profile)
+        if as_json:
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            print(
+                f"Indexed {out['files']} files / {out['sections']} sections -> "
+                f"{out['db']} ({out['bytes'] / 1e6:.1f} MB)"
+            )
+    elif args.command == "stats":
+        out = stats(args.db)
+        if as_json:
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            print(f"Files: {out['files']} ({out['date_min']} .. {out['date_max']})")
+            print(
+                f"Sections: {out['sections']} / avg {out['avg_section_chars']} chars / "
+                f"max {out['max_section_chars']} chars"
+            )
+            print(f"DB: {out['bytes'] / 1e6:.1f} MB")
+            if out["meta_keys"]:
+                print("Frontmatter keys:", ", ".join(out["meta_keys"]))
+    elif args.command == "search":
+        q = " ".join(args.query)
+        out = search(args.db, q, limit=args.limit, raw=args.raw, sort=args.sort)
+        if as_json:
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            if not out:
+                print("(no matches)")
+            for hit in out:
                 print(
-                    f"Indexed {out['files']} files / {out['sections']} sections -> "
-                    f"{out['db']} ({out['bytes'] / 1e6:.1f} MB)"
+                    f"#{hit['id']} | {hit['date']} | {hit['title']} | "
+                    f"{hit['path']}:L{hit['start_line']}-L{hit['end_line']}"
                 )
-        elif args.command == "stats":
-            out = stats(args.db)
-            if as_json:
-                print(json.dumps(out, ensure_ascii=False))
-            else:
-                print(f"Files: {out['files']} ({out['date_min']} .. {out['date_max']})")
-                print(
-                    f"Sections: {out['sections']} / avg {out['avg_section_chars']} chars / "
-                    f"max {out['max_section_chars']} chars"
-                )
-                print(f"DB: {out['bytes'] / 1e6:.1f} MB")
-                if out["meta_keys"]:
-                    print("Frontmatter keys:", ", ".join(out["meta_keys"]))
-        elif args.command == "search":
-            q = " ".join(args.query)
-            out = search(args.db, q, limit=args.limit, raw=args.raw, sort=args.sort)
-            if as_json:
-                print(json.dumps(out, ensure_ascii=False))
-            else:
-                if not out:
-                    print("(no matches)")
-                for hit in out:
-                    print(
-                        f"#{hit['id']} | {hit['date']} | {hit['title']} | "
-                        f"{hit['path']}:L{hit['start_line']}-L{hit['end_line']}"
-                    )
-                    print(f"    …{hit['snippet']}…")
-        elif args.command == "get":
-            out = get(args.db, args.section_id)
-            if out is None:
-                _emit_error(f"No section with id {args.section_id}", as_json)
-                raise SystemExit(1)
-            if as_json:
-                print(json.dumps(out, ensure_ascii=False))
-            else:
-                print(
-                    f"# {out['date']} | {out['title']} | {out['path']}:"
-                    f"L{out['start_line']}-L{out['end_line']}\n"
-                )
-                print(out["body"])
-        elif args.command == "sql":
-            rows = cli_sql(args.db, args.sql)
-            if as_json:
-                encoded = [
-                    [_sql_value_for_json(c) for c in row] for row in rows
-                ]
-                print(json.dumps(encoded, ensure_ascii=False))
-            else:
-                for row in rows:
-                    print(" | ".join(str(c) for c in row))
-    except MuseMemoryKBError as e:
-        _emit_error(str(e), as_json)
-        raise SystemExit(1) from e
-    except sqlite3.Error as e:
-        _emit_error(f"SQLite error: {e}", as_json)
-        raise SystemExit(1) from e
-    except OSError as e:
-        _emit_error(str(e), as_json)
-        raise SystemExit(1) from e
+                print(f"    …{hit['snippet']}…")
+    elif args.command == "get":
+        out = get(args.db, args.section_id)
+        if out is None:
+            _emit_error(f"No section with id {args.section_id}", as_json)
+            raise SystemExit(1)
+        if as_json:
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            print(
+                f"# {out['date']} | {out['title']} | {out['path']}:"
+                f"L{out['start_line']}-L{out['end_line']}\n"
+            )
+            print(out["body"])
+    elif args.command == "sql":
+        rows = cli_sql(args.db, args.sql)
+        if as_json:
+            encoded = [
+                [_sql_value_for_json(c) for c in row] for row in rows
+            ]
+            print(json.dumps(encoded, ensure_ascii=False))
+        else:
+            for row in rows:
+                print(" | ".join(str(c) for c in row))
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except SystemExit:
-        raise
-    except Exception as e:
-        as_json = _argv_wants_json(None)
-        _emit_error(str(e) or type(e).__name__, as_json)
-        raise SystemExit(1) from e
+    main()
