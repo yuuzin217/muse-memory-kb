@@ -811,6 +811,34 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(meta2["items"], ["one", "two"])
         self.assertEqual(meta2["key"], "val")
 
+    def test_frontmatter_nested_list_items_not_in_parent_meta(self):
+        """P3-A: deeper ``- `` lines are nested content, not parent list scalars."""
+        meta, _, n = mkb.parse_frontmatter_and_body(
+            "---\nauthors:\n- name: Alice\n  roles:\n    - admin\n- name: Bob\n  role: dev\n---\n\n## B\n\n"
+        )
+        self.assertGreater(n, 0)
+        self.assertEqual(meta["authors"], ["name: Alice", "name: Bob"])
+        meta_body, _, n_body = mkb.parse_frontmatter_and_body(
+            "---\nbody: |\n  - fix bug\n  - later\nother: x\n---\n\n## B\n\n"
+        )
+        self.assertGreater(n_body, 0)
+        self.assertEqual(meta_body.get("other"), "x")
+        self.assertNotIn("- fix bug", str(meta_body.values()))
+
+    def test_frontmatter_tab_bullet_not_fake_key(self):
+        """P3-B: ``-\t`` lines are list markers, not ``key:`` pairs."""
+        meta, body, n = mkb.parse_frontmatter_and_body(
+            "---\nDate: 2026-12-19\n-\thttps://example.com\n---\n\n## Next\n\nbody\n"
+        )
+        self.assertEqual(meta, {})
+        self.assertEqual(n, 0)
+        self.assertIn("## Next", body)
+        meta_ok, _, n_ok = mkb.parse_frontmatter_and_body(
+            "---\nlinks:\n-\thttps://good.example\n---\n\n## B\n\n"
+        )
+        self.assertGreater(n_ok, 0)
+        self.assertEqual(meta_ok["links"], ["https://good.example"])
+
     def test_frontmatter_nested_yaml_and_inline_comment_empty_key(self):
         """P2/P3: indented lists and block scalars stay valid; inline # on empty keys."""
         accept_cases = (

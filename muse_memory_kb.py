@@ -280,6 +280,17 @@ def _fm_leading_indent(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
+def _fm_stripped_is_list_item(stripped: str) -> bool:
+    if stripped.startswith("- "):
+        return True
+    return len(stripped) >= 2 and stripped[0] == "-" and stripped[1] == "\t"
+
+
+def _fm_list_item_text(stripped: str) -> str:
+    """Text after a ``- `` or ``-\t`` list marker."""
+    return stripped[2:]
+
+
 def _fm_inner_valid(inner_lines: list[str]) -> bool:
     """Frontmatter requires at least one top-level ``key:`` line.
 
@@ -302,13 +313,13 @@ def _fm_inner_valid(inner_lines: list[str]) -> bool:
         if indent > 0:
             if not seen_key:
                 return False
-            if stripped.startswith("- "):
+            if _fm_stripped_is_list_item(stripped):
                 if list_indent is None:
                     list_indent = indent
             elif list_indent != 0:
                 accepts_top_list = False
             continue
-        if stripped.startswith("- "):
+        if _fm_stripped_is_list_item(stripped):
             if not accepts_top_list:
                 return False
             if list_indent is not None and list_indent != 0:
@@ -358,7 +369,7 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
         if stripped.startswith("#"):
             i += 1
             continue
-        if stripped.startswith("- "):
+        if _fm_stripped_is_list_item(stripped):
             return {}, text, 0
         if ":" not in line:
             i += 1
@@ -383,22 +394,23 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
                     continue
                 indent = _fm_leading_indent(nxt)
                 if indent == 0:
-                    if stripped_nxt.startswith("- "):
+                    if _fm_stripped_is_list_item(stripped_nxt):
                         if list_indent is not None and list_indent != 0:
                             break
                         if list_indent is None:
                             list_indent = 0
-                        items.append(_parse_scalar(stripped_nxt[2:]))
+                        items.append(_parse_scalar(_fm_list_item_text(stripped_nxt)))
                         j += 1
                         continue
                     break
-                if stripped_nxt.startswith("- "):
+                if _fm_stripped_is_list_item(stripped_nxt):
                     if list_indent is None:
                         list_indent = indent
-                    items.append(_parse_scalar(stripped_nxt[2:]))
+                    if indent == list_indent:
+                        items.append(_parse_scalar(_fm_list_item_text(stripped_nxt)))
                     j += 1
                     continue
-                if list_indent == 0 or list_indent is not None:
+                if list_indent is not None:
                     j += 1
                     continue
                 break
