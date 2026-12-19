@@ -524,6 +524,37 @@ class MuseMemoryKBTests(unittest.TestCase):
                 self.assertIn("B", titles)
                 self.assertNotIn("Fake", titles)
 
+    def test_frontmatter_markdown_after_nonempty_key_not_stripped(self):
+        """D-2: blocks with Date:/lists after a key must not be treated as frontmatter."""
+        cases = (
+            (
+                "---\n# Meeting Summary\nDate: 2026-12-19\n- Discussed roadmap\n"
+                "- Assigned owners\n## Action Items\n---\n\n## Next\n\nbody\n",
+            ),
+            (
+                "---\nauthor:\n  name: Alice\n- orphan item\n## Lost\n---\n\n## Next\n\nbody\n",
+            ),
+        )
+        for (text,) in cases:
+            with self.subTest(text=text[:40]):
+                meta, body, n = mkb.parse_frontmatter_and_body(text)
+                self.assertEqual(meta, {}, text)
+                self.assertEqual(n, 0, text)
+                self.assertIn("## Next", body)
+                self.assertIn("body", body)
+                root = os.path.join(self.tmp, "muse")
+                os.makedirs(root, exist_ok=True)
+                self._write("2026-12-19.md", text, muse_root=root)
+                mkb.build(root, self.db, "muse")
+                con = sqlite3.connect(self.db)
+                titles = [r[0] for r in con.execute("SELECT title FROM sections")]
+                con.close()
+                self.assertIn("Next", titles, text)
+                if "Action Items" in text:
+                    self.assertIn("Action Items", titles, text)
+                if "Lost" in text:
+                    self.assertIn("Lost", titles, text)
+
     def test_frontmatter_list_only_without_key_not_treated(self):
         cases = (
             ("---\n# Main Title\n- alpha item\n## Lost Section\n---\n\n## Body\n\nx\n",),

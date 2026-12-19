@@ -271,26 +271,37 @@ def _parse_scalar(value: str) -> Any:
 
 
 def _fm_inner_valid(inner_lines: list[str]) -> bool:
-    """Frontmatter requires at least one ``key:`` line; list items need a prior key."""
+    """Frontmatter requires at least one top-level ``key:`` line.
+
+    Top-level ``- `` list items are allowed only while the current top-level key
+    has an empty value (YAML block list). Nested mapping lines clear that flag.
+    """
     seen_key = False
+    accepts_top_list = False
     for line in inner_lines:
         if not line.strip():
             continue
         stripped = line.lstrip()
         if stripped.startswith("#"):
             continue
-        if stripped.startswith("- "):
-            if not seen_key:
-                return False
-            continue
         if line.startswith((" ", "\t")):
             if not seen_key:
                 return False
+            if stripped.startswith("- "):
+                if not accepts_top_list:
+                    return False
+            else:
+                accepts_top_list = False
+            continue
+        if stripped.startswith("- "):
+            if not accepts_top_list:
+                return False
             continue
         if ":" in line:
-            key, _ = line.split(":", 1)
+            key, val = line.split(":", 1)
             if key.strip():
                 seen_key = True
+                accepts_top_list = not val.strip()
                 continue
         return False
     return seen_key
@@ -325,9 +336,6 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
             continue
         stripped = line.lstrip()
         if stripped.startswith("#"):
-            i += 1
-            continue
-        if stripped.startswith("- "):
             i += 1
             continue
         if ":" not in line:
