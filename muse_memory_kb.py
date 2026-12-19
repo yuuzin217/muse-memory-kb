@@ -62,7 +62,13 @@ def _argv_wants_json(argv: list[str] | None) -> bool:
     args = argv if argv is not None else sys.argv[1:]
     if "--" in args:
         args = args[: args.index("--")]
-    return "--json" in args
+    prefix = "--json"
+    for tok in args:
+        if tok == prefix or (
+            tok.startswith("--") and prefix.startswith(tok) and len(tok) > 2
+        ):
+            return True
+    return False
 
 
 def _require_sqlite3(*, as_json: bool = False) -> None:
@@ -81,11 +87,10 @@ def _readonly_authorizer(
 ) -> int:
     assert sqlite3 is not None
     if action == sqlite3.SQLITE_PRAGMA:
-        if arg2 is None or str(arg2).strip() == "":
+        name = (arg1 or "").lower()
+        if name in _PRAGMA_READ_WITH_ARG:
             return sqlite3.SQLITE_OK
-        if arg1 in _PRAGMA_READ_WITH_ARG or (
-            arg1 and str(arg1).startswith("pragma_")
-        ):
+        if arg2 is None:
             return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
     if action in (
@@ -197,8 +202,6 @@ def _in_code_fence(
         ch, ln = info
         if ch == "`" and "`" in after:
             return None, False
-        if ch == "~" and "~" in after:
-            return None, False
         if _same_line_fence_close(ch, ln, after):
             return None, False
         return (ch, ln), False
@@ -295,6 +298,8 @@ def _fm_line_valid(line: str) -> bool:
     stripped = line.lstrip()
     if stripped.startswith("#"):
         return True
+    if stripped.startswith("- "):
+        return True
     if ":" in line:
         key, _ = line.split(":", 1)
         if key.strip():
@@ -327,6 +332,9 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
             continue
         if line.lstrip().startswith("#"):
             continue
+        if line.lstrip().startswith("- "):
+            has_fm_key = True
+            break
         if ":" in line:
             key_part, _ = line.split(":", 1)
             if key_part.strip():
@@ -364,13 +372,18 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
                 if not nxt.strip():
                     j += 1
                     continue
-                if not nxt.startswith((" ", "\t")):
-                    break
-                item = nxt.strip()
+                stripped_nxt = nxt.lstrip()
+                if stripped_nxt.startswith("#"):
+                    j += 1
+                    continue
+                is_indented = nxt.startswith((" ", "\t"))
+                item = stripped_nxt
                 if item.startswith("- "):
                     items.append(_parse_scalar(item[2:]))
                     j += 1
                     continue
+                if is_indented:
+                    break
                 break
             meta[k] = items if items else _parse_scalar(v)
             i = j
@@ -630,13 +643,13 @@ def search(
         raise MuseMemoryKBError(
             f"limit exceeds SQLite INTEGER maximum ({_SQLITE_INT_MAX}): {limit}"
         )
-    if raw and not query.strip():
-        return []
     if sort not in ("rank", "date"):
         raise MuseMemoryKBError(f"Invalid sort: {sort!r} (use rank or date)")
     con = connect_readonly(db)
     try:
         try:
+            if raw and not query.strip():
+                return []
             if _needs_like_fallback(query, raw):
                 return _search_like(con, query, limit, sort)
             match = query if raw else _fts_phrase_and_match(query)

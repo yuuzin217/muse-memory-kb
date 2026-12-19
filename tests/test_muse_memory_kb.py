@@ -643,6 +643,110 @@ class MuseMemoryKBTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, 2)
 
+    def test_fence_tilde_info_allows_tilde_in_info(self):
+        md = "## A\n\n~~~ foo~bar\n## Fake\n~~~\n\n## B\n\nok\n"
+        secs = mkb.split_sections(md)
+        titles = [s[0] for s in secs]
+        self.assertIn("A", titles)
+        self.assertIn("B", titles)
+        self.assertNotIn("Fake", titles)
+        md2 = "## A\n\n~~~ ```\nbody\n~~~\n\n## B\n\nok\n"
+        secs2 = mkb.split_sections(md2)
+        self.assertEqual([s[0] for s in secs2], ["A", "B"])
+
+    def test_authorizer_rejects_empty_pragma_assignment(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-12-12.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        for sql in (
+            "PRAGMA trusted_schema = ''",
+            "PRAGMA query_only = ''",
+            "PRAGMA user_version = ''",
+        ):
+            with self.subTest(sql=sql):
+                with self.assertRaises(mkb.MuseMemoryKBError):
+                    mkb.cli_sql(self.db, sql)
+
+    def test_authorizer_pragma_name_case_insensitive(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-12-13.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        ver = mkb.cli_sql(self.db, "PRAGMA USER_VERSION")
+        self.assertEqual(ver[0][0], 1)
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.cli_sql(self.db, "PRAGMA QUERY_ONLY = 0")
+
+    def test_authorizer_pragma_function_not_via_pragma_assign(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-12-14.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        rows = mkb.cli_sql(
+            self.db,
+            "SELECT name FROM pragma_table_info('docs') ORDER BY cid LIMIT 1",
+        )
+        self.assertTrue(rows)
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.cli_sql(self.db, "PRAGMA pragma_table_info = 1")
+
+    def test_search_raw_empty_after_validation(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-12-15.md", "## A\n\nx\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        missing = os.path.join(self.tmp, "no.db")
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.search(missing, "", raw=True)
+        with self.assertRaises(mkb.MuseMemoryKBError):
+            mkb.search(self.db, "", raw=True, sort="nope")
+        self.assertEqual(mkb.search(self.db, "", raw=True), [])
+        self.assertEqual(mkb.search(self.db, "   ", raw=True), [])
+
+    def test_argv_wants_json_prefix_forms(self):
+        for flag in ("--j", "--js", "--jso", "--json"):
+            with self.subTest(flag=flag):
+                self.assertTrue(
+                    mkb._argv_wants_json(["search", "db", "q", flag])
+                )
+
+    def test_main_entrypoint_json_error_abbreviated_flag(self):
+        root = os.path.join(self.tmp, "muse")
+        os.makedirs(root)
+        self._write("2026-12-16.md", "## A\n\nneedle\n", muse_root=root)
+        mkb.build(root, self.db, "muse")
+        over = 9223372036854775807 + 1
+        r = subprocess.run(
+            [
+                PY,
+                str(REPO / "muse_memory_kb.py"),
+                "search",
+                self.db,
+                "needle",
+                "--limit",
+                str(over),
+                "--js",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Traceback", r.stderr)
+        err = json.loads(r.stderr)
+        self.assertIn("error", err)
+
+    def test_frontmatter_zero_indent_list_and_comment_in_list(self):
+        meta, _, _ = mkb.parse_frontmatter_and_body(
+            "---\ntags:\n# pick one\n- alpha\n- beta\n---\n"
+        )
+        self.assertEqual(meta["tags"], ["alpha", "beta"])
+        meta2, _, _ = mkb.parse_frontmatter_and_body(
+            "---\nitems:\n- one\n- two\nkey: val\n---\n"
+        )
+        self.assertEqual(meta2["items"], ["one", "two"])
+        self.assertEqual(meta2["key"], "val")
+
     def test_missing_sqlite3_json(self):
         fake_dir = os.path.join(self.tmp, "fakepath2")
         os.makedirs(fake_dir)
