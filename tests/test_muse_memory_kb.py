@@ -795,6 +795,38 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(meta2["items"], ["one", "two"])
         self.assertEqual(meta2["key"], "val")
 
+    def test_frontmatter_nested_yaml_and_inline_comment_empty_key(self):
+        """P2/P3: indented lists and block scalars stay valid; inline # on empty keys."""
+        accept_cases = (
+            "---\nauthor:\n  name: Alice\n  roles:\n    - admin\n---\n\n## B\n\n",
+            "---\nauthors:\n  - name: Alice\n    role: lead\n  - name: Bob\n    role: dev\n---\n\n## B\n\n",
+            "---\nsummary: |\n  Changes:\n  - fix bug\n---\n\n## B\n\n",
+            "---\nitems:\n  - first line\n    continued\n  - second item\n---\n\n## B\n\n",
+            "---\ntags: # topic tags\n- alpha\n- beta\n---\n\n## B\n\n",
+        )
+        for text in accept_cases:
+            with self.subTest(text=text[:35]):
+                meta, body, n = mkb.parse_frontmatter_and_body(text)
+                self.assertGreater(n, 0, text)
+                self.assertTrue(meta, text)
+                self.assertIn("## B", body)
+                self.assertNotIn("---", body.split("## B")[0])
+        meta_tags, _, n_tags = mkb.parse_frontmatter_and_body(
+            "---\ntags: # topic tags\n- alpha\n- beta\n---\n\n## B\n\n"
+        )
+        self.assertEqual(n_tags, 5)
+        self.assertEqual(meta_tags["tags"], "# topic tags")
+        reject_texts = (
+            "---\nDate: 2026-12-19\n- Discussed roadmap\n---\n\n## Next\n\nbody\n",
+            "---\nauthor:\n  name: Alice\n- orphan item\n---\n\n## Next\n\nbody\n",
+        )
+        for text in reject_texts:
+            with self.subTest(text=text[:35]):
+                meta, body, n = mkb.parse_frontmatter_and_body(text)
+                self.assertEqual(meta, {}, text)
+                self.assertEqual(n, 0, text)
+                self.assertIn("## Next", body)
+
     def test_missing_sqlite3_json(self):
         fake_dir = os.path.join(self.tmp, "fakepath2")
         os.makedirs(fake_dir)

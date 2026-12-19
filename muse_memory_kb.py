@@ -270,11 +270,19 @@ def _parse_scalar(value: str) -> Any:
     return v
 
 
+def _fm_key_value_empty_for_list_accept(val: str) -> bool:
+    """Whether a top-level key value is empty for block-list acceptance (strip inline # comments)."""
+    v = re.sub(r"\s+#.*$", "", val)
+    return not v.strip()
+
+
 def _fm_inner_valid(inner_lines: list[str]) -> bool:
     """Frontmatter requires at least one top-level ``key:`` line.
 
-    Top-level ``- `` list items are allowed only while the current top-level key
-    has an empty value (YAML block list). Nested mapping lines clear that flag.
+    Top-level (0-indent) ``- `` list items are allowed only while the current
+    top-level key has an empty value (YAML block list). Indented ``- `` lines are
+    always valid and do not participate in that check. Indented non-list lines
+    clear the flag.
     """
     seen_key = False
     accepts_top_list = False
@@ -287,10 +295,7 @@ def _fm_inner_valid(inner_lines: list[str]) -> bool:
         if line.startswith((" ", "\t")):
             if not seen_key:
                 return False
-            if stripped.startswith("- "):
-                if not accepts_top_list:
-                    return False
-            else:
+            if not stripped.startswith("- "):
                 accepts_top_list = False
             continue
         if stripped.startswith("- "):
@@ -301,7 +306,7 @@ def _fm_inner_valid(inner_lines: list[str]) -> bool:
             key, val = line.split(":", 1)
             if key.strip():
                 seen_key = True
-                accepts_top_list = not val.strip()
+                accepts_top_list = _fm_key_value_empty_for_list_accept(val)
                 continue
         return False
     return seen_key
