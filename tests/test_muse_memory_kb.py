@@ -784,6 +784,22 @@ class MuseMemoryKBTests(unittest.TestCase):
         err = json.loads(r.stderr)
         self.assertIn("error", err)
 
+    def test_frontmatter_zero_indent_mapping_array_and_wrapped_list(self):
+        """0-indent block lists: mapping-array items and wrapped scalars."""
+        meta_auth, _, n_auth = mkb.parse_frontmatter_and_body(
+            "---\nauthors:\n- name: Alice\n  role: lead\n- name: Bob\n  role: dev\n---\n\n## B\n\n"
+        )
+        self.assertGreater(n_auth, 0)
+        self.assertEqual(
+            meta_auth["authors"],
+            ["name: Alice", "name: Bob"],
+        )
+        meta_items, _, n_items = mkb.parse_frontmatter_and_body(
+            "---\nitems:\n- first line\n  continued\n- second item\n---\n\n## B\n\n"
+        )
+        self.assertGreater(n_items, 0)
+        self.assertEqual(meta_items["items"], ["first line", "second item"])
+
     def test_frontmatter_zero_indent_list_and_comment_in_list(self):
         meta, _, _ = mkb.parse_frontmatter_and_body(
             "---\ntags:\n# pick one\n- alpha\n- beta\n---\n"
@@ -815,10 +831,12 @@ class MuseMemoryKBTests(unittest.TestCase):
             "---\ntags: # topic tags\n- alpha\n- beta\n---\n\n## B\n\n"
         )
         self.assertEqual(n_tags, 5)
-        self.assertEqual(meta_tags["tags"], "# topic tags")
+        self.assertEqual(meta_tags["tags"], ["alpha", "beta"])
         reject_texts = (
             "---\nDate: 2026-12-19\n- Discussed roadmap\n---\n\n## Next\n\nbody\n",
             "---\nauthor:\n  name: Alice\n- orphan item\n---\n\n## Next\n\nbody\n",
+            "---\ntags:\n  - alpha\n- orphan item\n---\n\n## Next\n\nbody\n",
+            "---\nkey: x\n- https://evil\n---\n\n## Next\n\nbody\n",
         )
         for text in reject_texts:
             with self.subTest(text=text[:35]):

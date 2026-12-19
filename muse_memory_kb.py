@@ -276,37 +276,52 @@ def _fm_key_value_empty_for_list_accept(val: str) -> bool:
     return not v.strip()
 
 
+def _fm_leading_indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
 def _fm_inner_valid(inner_lines: list[str]) -> bool:
     """Frontmatter requires at least one top-level ``key:`` line.
 
     Top-level (0-indent) ``- `` list items are allowed only while the current
-    top-level key has an empty value (YAML block list). Indented ``- `` lines are
-    always valid and do not participate in that check. Indented non-list lines
-    clear the flag.
+    top-level key has an empty value (YAML block list), and only if the block
+    has not started an indented list (see ``list_indent``). Indented ``- `` lines are
+    always valid. Indented non-list lines clear acceptance unless a 0-indent list
+    is in progress (``list_indent == 0``).
     """
     seen_key = False
     accepts_top_list = False
+    list_indent: int | None = None
     for line in inner_lines:
         if not line.strip():
             continue
         stripped = line.lstrip()
         if stripped.startswith("#"):
             continue
-        if line.startswith((" ", "\t")):
+        indent = _fm_leading_indent(line)
+        if indent > 0:
             if not seen_key:
                 return False
-            if not stripped.startswith("- "):
+            if stripped.startswith("- "):
+                if list_indent is None:
+                    list_indent = indent
+            elif list_indent != 0:
                 accepts_top_list = False
             continue
         if stripped.startswith("- "):
             if not accepts_top_list:
                 return False
+            if list_indent is not None and list_indent != 0:
+                return False
+            if list_indent is None:
+                list_indent = 0
             continue
         if ":" in line:
             key, val = line.split(":", 1)
             if key.strip():
                 seen_key = True
                 accepts_top_list = _fm_key_value_empty_for_list_accept(val)
+                list_indent = None
                 continue
         return False
     return seen_key
@@ -343,6 +358,8 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
         if stripped.startswith("#"):
             i += 1
             continue
+        if stripped.startswith("- "):
+            return {}, text, 0
         if ":" not in line:
             i += 1
             continue
@@ -351,8 +368,9 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
         if not k:
             i += 1
             continue
-        if not v.strip():
+        if _fm_key_value_empty_for_list_accept(v):
             items: list[Any] = []
+            list_indent: int | None = None
             j = i + 1
             while j < close_idx:
                 nxt = lines[j]
@@ -363,14 +381,26 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
                 if stripped_nxt.startswith("#"):
                     j += 1
                     continue
-                is_indented = nxt.startswith((" ", "\t"))
-                item = stripped_nxt
-                if item.startswith("- "):
-                    items.append(_parse_scalar(item[2:]))
+                indent = _fm_leading_indent(nxt)
+                if indent == 0:
+                    if stripped_nxt.startswith("- "):
+                        if list_indent is not None and list_indent != 0:
+                            break
+                        if list_indent is None:
+                            list_indent = 0
+                        items.append(_parse_scalar(stripped_nxt[2:]))
+                        j += 1
+                        continue
+                    break
+                if stripped_nxt.startswith("- "):
+                    if list_indent is None:
+                        list_indent = indent
+                    items.append(_parse_scalar(stripped_nxt[2:]))
                     j += 1
                     continue
-                if is_indented:
-                    break
+                if list_indent == 0 or list_indent is not None:
+                    j += 1
+                    continue
                 break
             meta[k] = items if items else _parse_scalar(v)
             i = j
