@@ -513,6 +513,9 @@ class MuseMemoryKBTests(unittest.TestCase):
             "## A\n\n~~~ ```\n## Fake\n~~~\n\n## B\n\nok\n",
             "## A\n\n~~~```md\n## Fake\n~~~\n\n## B\n\nok\n",
             "## A\n\n``` ~~~\n## Fake\n```\n\n## B\n\nok\n",
+            "## A\n\n~~~ ~~~\n## Fake\n~~~\n\n## B\n\nok\n",
+            "## A\n\n~~~ ``` ~~~\n## Fake\n~~~\n\n## B\n\nok\n",
+            "## A\n\n~~~~ ~~~ ~~~~\n## Fake\n~~~~\n\n## B\n\nok\n",
         ):
             with self.subTest(md=md[:20]):
                 secs = mkb.split_sections(md)
@@ -520,6 +523,20 @@ class MuseMemoryKBTests(unittest.TestCase):
                 self.assertIn("A", titles)
                 self.assertIn("B", titles)
                 self.assertNotIn("Fake", titles)
+
+    def test_frontmatter_list_only_without_key_not_treated(self):
+        cases = (
+            ("---\n# Main Title\n- alpha item\n## Lost Section\n---\n\n## Body\n\nx\n",),
+            ("---\n- alpha\n- beta\n---\n\n## Body\n\nx\n",),
+            ("---\n- Note: check logs\n- buy milk\n---\n\n## Body\n\nx\n",),
+        )
+        for (text,) in cases:
+            with self.subTest(text=text[:30]):
+                meta, body, n = mkb.parse_frontmatter_and_body(text)
+                self.assertEqual(meta, {}, text)
+                self.assertEqual(n, 0, text)
+                self.assertIn("---", body)
+                self.assertIn("## Body", body)
 
     def test_utf8_bom_frontmatter(self):
         root = os.path.join(self.tmp, "generic")

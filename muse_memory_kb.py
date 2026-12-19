@@ -169,24 +169,6 @@ def _fence_run_info(run: str) -> tuple[str, int] | None:
     return ch, len(run)
 
 
-def _same_line_fence_close(ch: str, open_len: int, after_open: str) -> bool:
-    """True if a valid closing fence exists on the same line as the opener."""
-    rest = after_open
-    while rest:
-        m = re.match(r"^[ \t]*([`~]+)", rest)
-        if not m:
-            return False
-        run = m.group(1)
-        info = _fence_run_info(run)
-        if info and info[0] == ch and info[1] >= open_len:
-            tail = rest[m.end() :]
-            if not tail.strip():
-                return True
-            return False
-        rest = rest[m.end() :]
-    return False
-
-
 def _in_code_fence(
     line: str, fence: tuple[str, int] | None
 ) -> tuple[tuple[str, int] | None, bool]:
@@ -201,8 +183,6 @@ def _in_code_fence(
             return None, False
         ch, ln = info
         if ch == "`" and "`" in after:
-            return None, False
-        if _same_line_fence_close(ch, ln, after):
             return None, False
         return (ch, ln), False
     ch, open_len = fence
@@ -290,21 +270,30 @@ def _parse_scalar(value: str) -> Any:
     return v
 
 
-def _fm_line_valid(line: str) -> bool:
-    if not line.strip():
-        return True
-    if line.startswith((" ", "\t")):
-        return True
-    stripped = line.lstrip()
-    if stripped.startswith("#"):
-        return True
-    if stripped.startswith("- "):
-        return True
-    if ":" in line:
-        key, _ = line.split(":", 1)
-        if key.strip():
-            return True
-    return False
+def _fm_inner_valid(inner_lines: list[str]) -> bool:
+    """Frontmatter requires at least one ``key:`` line; list items need a prior key."""
+    seen_key = False
+    for line in inner_lines:
+        if not line.strip():
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            continue
+        if stripped.startswith("- "):
+            if not seen_key:
+                return False
+            continue
+        if line.startswith((" ", "\t")):
+            if not seen_key:
+                return False
+            continue
+        if ":" in line:
+            key, _ = line.split(":", 1)
+            if key.strip():
+                seen_key = True
+                continue
+        return False
+    return seen_key
 
 
 def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
@@ -321,26 +310,8 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
             break
     if close_idx is None:
         return {}, text, 0
-    for line in lines[1:close_idx]:
-        if not _fm_line_valid(line):
-            return {}, text, 0
-    has_fm_key = False
-    for line in lines[1:close_idx]:
-        if not line.strip():
-            continue
-        if line.startswith((" ", "\t")):
-            continue
-        if line.lstrip().startswith("#"):
-            continue
-        if line.lstrip().startswith("- "):
-            has_fm_key = True
-            break
-        if ":" in line:
-            key_part, _ = line.split(":", 1)
-            if key_part.strip():
-                has_fm_key = True
-                break
-    if not has_fm_key:
+    inner = lines[1:close_idx]
+    if not _fm_inner_valid(inner):
         return {}, text, 0
     meta: dict[str, Any] = {}
     i = 1
@@ -354,6 +325,9 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
             continue
         stripped = line.lstrip()
         if stripped.startswith("#"):
+            i += 1
+            continue
+        if stripped.startswith("- "):
             i += 1
             continue
         if ":" not in line:
