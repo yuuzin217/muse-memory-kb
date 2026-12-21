@@ -861,8 +861,8 @@ def _format_results_md(
                         )
                         break
         lines.append("\n### Query timings (median ms, IQR)\n\n")
-        lines.append("| Query | Track | Method | Stage1 med (IQR) | Stage2 med (IQR) | Hits | Scan |\n")
-        lines.append("| --- | --- | --- | --- | --- | --- | --- |\n")
+        lines.append("| Query | Track | Method | Stage1 med (IQR) | Stage2 med (IQR) | Hits | Scan | Break-even vs SQLite API |\n")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
         qmeas = (meas or {}).get("queries") or {}
         for q in man["queries"]:
             qid = q["id"]
@@ -872,9 +872,10 @@ def _format_results_md(
                 s1 = f"{rec['median_ms_stage1']:.2f} ({rec['iqr_ms_stage1']:.2f})"
                 s2 = f"{rec['median_ms_stage2']:.2f} ({rec['iqr_ms_stage2']:.2f})"
                 scan = rec.get("scan", "")
+                be = "" if method.startswith("sqlite") else rec.get("breakeven_queries", "")
                 lines.append(
                     f"| {qid} | {track} | {method} | {s1} | {s2} | "
-                    f"{rec.get('hit_count', '')} | {scan} |\n"
+                    f"{rec.get('hit_count', '')} | {scan} | {be} |\n"
                 )
 
     lines.append(
@@ -882,7 +883,10 @@ def _format_results_md(
         "Synthetic corpus; not representative of production muse logs. "
         "First-run samples assume a warm page cache unless you cold-boot the host. "
         "Track A / B differ only in SQLite and Markdown invocation (CLI vs API); "
-        "grep/rg are subprocess in both tracks.\n"
+        "grep/rg are subprocess in both tracks. "
+        "Break-even is the number of stage-1 queries at which the one-time build "
+        "cost is repaid against that method, computed from the SQLite API median; "
+        "N/A means SQLite is not faster per query.\n"
     )
     return "".join(lines)
 
