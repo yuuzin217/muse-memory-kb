@@ -681,18 +681,6 @@ def benchmark_scale(
     mkb.build(corpus_dir, db_path, "muse")
     build_ms = (time.perf_counter() - t0) * 1000
 
-    gate_errors = run_correctness_gate(corpus_dir, db_path, backends, queries)
-    if gate_errors:
-        return {
-            "scale": n_files,
-            "corpus_dir": corpus_dir,
-            "db_path": db_path,
-            "manifest": manifest,
-            "build_ms": build_ms,
-            "gate_errors": gate_errors,
-            "measurements": None,
-        }
-
     md_bytes = manifest["total_bytes"]
     db_bytes = os.path.getsize(db_path)
 
@@ -710,7 +698,7 @@ def benchmark_scale(
             "db_path": db_path,
             "manifest": manifest,
             "build_ms": build_ms,
-            "gate_errors": [],
+            "gate_errors": run_correctness_gate(corpus_dir, db_path, backends, queries),
             "measurements": measurements,
         }
 
@@ -788,6 +776,21 @@ def benchmark_scale(
                 rec["breakeven_queries"] = _breakeven(build_ms, sqlite_med, med1)
             qrec["backends"][bkey] = rec
         measurements["queries"][q.id] = qrec
+
+    # The correctness gate runs AFTER timing (or on a separate corpus copy):
+    # running it first would execute every query once and warm the page cache,
+    # which would invalidate the first-run measurements.
+    gate_errors = run_correctness_gate(corpus_dir, db_path, backends, queries)
+    if gate_errors:
+        return {
+            "scale": n_files,
+            "corpus_dir": corpus_dir,
+            "db_path": db_path,
+            "manifest": manifest,
+            "build_ms": build_ms,
+            "gate_errors": gate_errors,
+            "measurements": None,
+        }
 
     return {
         "scale": n_files,
