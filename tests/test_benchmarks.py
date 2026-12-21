@@ -45,6 +45,17 @@ class BenchmarkTests(unittest.TestCase):
         # non-ASCII: 2, ASCII: 4 -> 2 + 4//4 = 3
         self.assertEqual(md_scan.estimate_tokens(text), 3)
 
+    def test_extract_section_matches_first_hit(self):
+        gen_corpus.generate_corpus(self.corpus, n_files=12, seed=7)
+        manifest = Path(self.corpus) / "manifest.json"
+        queries = _load_queries(manifest)
+        q = next(item for item in queries if item.kind == "search")
+        hits = md_scan.search_sections(self.corpus, q.query)
+        self.assertTrue(hits, msg=f"expected hits for {q.query!r}")
+        key, sec = hits[0]
+        body = md_scan.extract_section(self.corpus, key[0], key[1], key[2])
+        self.assertEqual(body, sec["body"])
+
     def test_correctness_gate_small_corpus(self):
         import muse_memory_kb as mkb
 

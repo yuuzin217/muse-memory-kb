@@ -220,11 +220,8 @@ def _grep_rg_search(
     s1 = md_scan.stage1_payload(hits_tuples)
     s2 = ""
     if include_body and keys:
-        full_hits = md_scan.search_sections(corpus_dir, query)
-        key_set = set(keys)
-        full_hits = [(k, s) for k, s in full_hits if k in key_set]
-        full_hits.sort(key=lambda x: x[0])
-        s2 = md_scan.first_hit_body(full_hits)
+        k = keys[0]
+        s2 = md_scan.extract_section(corpus_dir, k[0], k[1], k[2])
     return StageOut(
         keys=keys,
         stage1_text=s1,
@@ -356,10 +353,21 @@ def _md_scan_cli_stage1(corpus_dir: str, query: str) -> tuple[StageOut, float]:
     return out, ms
 
 
-def _md_scan_cli_stage2(corpus_dir: str, query: str) -> tuple[str, float]:
+def _md_scan_cli_stage2(corpus_dir: str, out: StageOut) -> tuple[str, float]:
     t0 = time.perf_counter()
+    if not out.keys:
+        return "", (time.perf_counter() - t0) * 1000
+    k = out.keys[0]
     proc = subprocess.run(
-        [PY, MD_SCAN_SCRIPT, corpus_dir, query, "--first-body"],
+        [
+            PY,
+            MD_SCAN_SCRIPT,
+            corpus_dir,
+            "--section-body",
+            k[0],
+            str(k[1]),
+            str(k[2]),
+        ],
         capture_output=True,
         text=True,
         check=True,
@@ -369,7 +377,7 @@ def _md_scan_cli_stage2(corpus_dir: str, query: str) -> tuple[str, float]:
 
 def _md_scan_proc_search(corpus_dir: str, _db: str, query: str) -> StageOut:
     out, _ = _md_scan_cli_stage1(corpus_dir, query)
-    s2, _ = _md_scan_cli_stage2(corpus_dir, query)
+    s2, _ = _md_scan_cli_stage2(corpus_dir, out)
     out.stage2_text = s2
     return out
 
@@ -602,11 +610,8 @@ def _grep_stage2(corpus_dir: str, query: str, out: StageOut) -> tuple[str, float
     t0 = time.perf_counter()
     body = ""
     if out.keys:
-        full_hits = md_scan.search_sections(corpus_dir, query)
-        key_set = set(out.keys)
-        full_hits = [(k, s) for k, s in full_hits if k in key_set]
-        full_hits.sort(key=lambda x: x[0])
-        body = md_scan.first_hit_body(full_hits)
+        k = out.keys[0]
+        body = md_scan.extract_section(corpus_dir, k[0], k[1], k[2])
     return body, (time.perf_counter() - t0) * 1000
 
 
@@ -634,7 +639,7 @@ def _timed_stages(
         return ms1, ms2, out
     if be.method_id == "md_scan_cli":
         out, ms1 = _md_scan_cli_stage1(corpus_dir, query)
-        s2, ms2 = _md_scan_cli_stage2(corpus_dir, query)
+        s2, ms2 = _md_scan_cli_stage2(corpus_dir, out)
         out.stage2_text = s2
         return ms1, ms2, out
     if be.method_id == "md_scan_api":

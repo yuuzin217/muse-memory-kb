@@ -125,6 +125,25 @@ def first_hit_body(hits: list[tuple[SectionKey, dict[str, Any]]]) -> str:
     return hits[0][1]["body"]
 
 
+def extract_section(
+    corpus_dir: str, path: str, start_line: int, end_line: int
+) -> str:
+    """Return section body for one file using the same rules as iter_sections."""
+    if not DATE_FILE.match(os.path.basename(path)):
+        return ""
+    full = os.path.join(corpus_dir, path)
+    if not os.path.isfile(full) or os.path.islink(full):
+        return ""
+    text = mkb._read_text_file(full)
+    _meta, _body, fm_lines = mkb.parse_frontmatter_and_body(text)
+    for _title, start, end, body in mkb.split_sections(
+        text, skip_first_lines=fm_lines
+    ):
+        if start == start_line and end == end_line:
+            return body
+    return ""
+
+
 def estimate_tokens(text: str) -> int:
     ascii_count = sum(1 for c in text if ord(c) < 128)
     non_ascii = len(text) - ascii_count
@@ -148,7 +167,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--first-body",
         action="store_true",
-        help="Print UTF-8 body of first hit in key order (Track A stage 2)",
+        help="Print UTF-8 body of first hit in key order (full corpus scan; legacy)",
+    )
+    parser.add_argument(
+        "--section-body",
+        nargs=3,
+        metavar=("PATH", "START", "END"),
+        help="Print body for one section (path basename, 1-based line range)",
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -160,6 +185,12 @@ def main(argv: list[str] | None = None) -> None:
         else:
             for ym, n in rows:
                 print(f"{ym}\t{n}")
+        return
+
+    if args.section_body:
+        rel, start_s, end_s = args.section_body
+        body = extract_section(args.corpus_dir, rel, int(start_s), int(end_s))
+        sys.stdout.write(body)
         return
 
     hits = search_sections(args.corpus_dir, args.query)
