@@ -12,3 +12,5 @@ build/
 *.egg-info/
 .venv/
 venv/
+benchmarks/corpus/
+benchmarks/results/
