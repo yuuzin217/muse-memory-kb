@@ -32,7 +32,7 @@ grep and ripgrep cannot be in-process; both tracks measure them as subprocesses.
 ## Work definition (two stages)
 
 1. **Stage 1** — List candidate sections. Hits are sections keyed by `(path, start_line, end_line)`; all tools must return the same set.
-2. **Stage 2** — Fetch the full body of the first hit in **key sort order** (not relevance rank).
+2. **Stage 2** — Fetch the full body of the first hit in **key sort order** (not relevance rank). Each method uses its own Stage 1 result (CLI/API keys or subprocess match lines); subprocess search tools read **one file** via `md_scan --section-body`, while the in-process Markdown scan API reuses bodies already loaded during Stage 1 (Stage 2 timing is effectively extraction only).
 
 Aggregate query **q7** counts sections per `YYYY-MM` from filenames; no stage 2.
 
