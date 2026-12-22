@@ -341,8 +341,7 @@ def _sqlite_cli_aggregate(corpus_dir: str, db: str) -> StageOut:
     )
     raw = json.loads(proc.stdout)
     rows = [(str(r[0]), int(r[1])) for r in raw]
-    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
-    return StageOut(aggregate_rows=rows, stage1_text=text, stage2_text="")
+    return StageOut(aggregate_rows=rows, stage1_text=proc.stdout.strip(), stage2_text="")
 
 
 def _md_scan_cli_stage1(corpus_dir: str, query: str) -> tuple[StageOut, float]:
@@ -489,12 +488,7 @@ def _stage_out_for_gate(
     *,
     is_agg: bool,
 ) -> StageOut:
-    if is_agg:
-        if be.run_aggregate is None:
-            raise ValueError("no aggregate")
-        _, _, out = _timed_stages(be, corpus_dir, db, query, is_agg=True)
-        return out
-    _, _, out = _timed_stages(be, corpus_dir, db, query, is_agg=False)
+    _, _, out = _timed_stages(be, corpus_dir, db, query, is_agg=is_agg)
     return out
 
 
@@ -516,15 +510,22 @@ def run_correctness_gate(
             cmp_backends = backends
         if not cmp_backends:
             continue
-        ref = _stage_out_for_gate(
-            ref_backend, corpus_dir, db, q.query, is_agg=is_agg
-        )
+        try:
+            ref = _stage_out_for_gate(
+                ref_backend, corpus_dir, db, q.query, is_agg=is_agg
+            )
+        except Exception as exc:
+            errors.append(
+                f"{q.id} {ref_backend.track}/{ref_backend.method_id}: {exc!r}"
+            )
+            continue
         for be in cmp_backends:
             if be is ref_backend:
                 continue
             try:
                 got = _stage_out_for_gate(be, corpus_dir, db, q.query, is_agg=is_agg)
-            except ValueError:
+            except Exception as exc:
+                errors.append(f"{q.id} {be.track}/{be.method_id}: {exc!r}")
                 continue
             for msg in _compare_stage(ref, got, is_aggregate=is_agg):
                 errors.append(f"{q.id} {be.track}/{be.method_id}: {msg}")
