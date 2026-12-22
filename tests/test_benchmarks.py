@@ -30,14 +30,12 @@ PY = os.environ.get(
     "/home/hatch/workspace/tools/python-standalone/bin/python3",
 )
 REPO_CORPUS = REPO / "benchmarks" / "corpus"
-_TEST_CORPUS_ARTIFACTS = frozenset(
-    {
-        "scale-8",
-        "scale-8.db",
-        "scale-12",
-        "scale-12.db",
-    }
-)
+
+
+def _repo_corpus_entry_names() -> frozenset[str]:
+    if not REPO_CORPUS.is_dir():
+        return frozenset()
+    return frozenset(p.name for p in REPO_CORPUS.iterdir())
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -45,16 +43,16 @@ class BenchmarkTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.corpus = os.path.join(self.tmp, "corpus")
         self.db = os.path.join(self.tmp, "bench.db")
+        self._repo_corpus_before = _repo_corpus_entry_names()
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
-        if REPO_CORPUS.is_dir():
-            for name in _TEST_CORPUS_ARTIFACTS:
-                path = REPO_CORPUS / name
-                self.assertFalse(
-                    path.exists(),
-                    msg=f"benchmark test must not write repo corpus: {path}",
-                )
+        after = _repo_corpus_entry_names()
+        leaked = after - self._repo_corpus_before
+        self.assertFalse(
+            leaked,
+            msg=f"benchmark test must not add repo corpus entries: {sorted(leaked)}",
+        )
 
     def test_gen_corpus_deterministic_hash(self):
         gen_corpus.generate_corpus(self.corpus, n_files=12, seed=99)
@@ -235,6 +233,76 @@ class BenchmarkTests(unittest.TestCase):
         ]:
             scan = meas["queries"][qid]["backends"]["B:sqlite_api"]["scan"]
             self.assertEqual(scan, expected, msg=qid)
+
+
+class BenchmarkRepoCorpusGuardTests(unittest.TestCase):
+    """Meta-tests: leak guard tolerates pre-existing corpus; detects new entries."""
+
+    def test_entry_diff_no_false_positive_when_preexisting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = Path(tmp) / "corpus"
+            corpus.mkdir()
+            (corpus / "scale-8").mkdir()
+            (corpus / "scale-8.db").touch()
+
+            def names():
+                return frozenset(p.name for p in corpus.iterdir())
+
+            before = names()
+            after = names()
+            self.assertFalse(after - before)
+
+    def test_entry_diff_detects_new_repo_corpus_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = Path(tmp) / "corpus"
+            corpus.mkdir()
+            before = frozenset(p.name for p in corpus.iterdir())
+            (corpus / "scale-12").mkdir()
+            after = frozenset(p.name for p in corpus.iterdir())
+            leaked = after - before
+            self.assertEqual(leaked, frozenset({"scale-12"}))
+
+
+class BenchmarkTestsPreexistingCorpus(unittest.TestCase):
+    """Pure unit test must pass tearDown when scale-8 already exists in repo corpus."""
+
+    _created_repo_corpus_entries: list[Path] = []
+
+    @classmethod
+    def setUpClass(cls):
+        REPO_CORPUS.mkdir(parents=True, exist_ok=True)
+        for name in ("scale-8", "scale-8.db"):
+            path = REPO_CORPUS / name
+            if path.exists():
+                continue
+            if name.endswith(".db"):
+                path.touch()
+            else:
+                path.mkdir()
+            cls._created_repo_corpus_entries.append(path)
+
+    @classmethod
+    def tearDownClass(cls):
+        for path in reversed(cls._created_repo_corpus_entries):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        cls._created_repo_corpus_entries.clear()
+
+    def setUp(self):
+        self._repo_corpus_before = _repo_corpus_entry_names()
+
+    def tearDown(self):
+        after = _repo_corpus_entry_names()
+        leaked = after - self._repo_corpus_before
+        self.assertFalse(
+            leaked,
+            msg=f"benchmark test must not add repo corpus entries: {sorted(leaked)}",
+        )
+
+    def test_pure_unit_survives_teardown_with_preexisting_scale8(self):
+        self.assertEqual(md_scan.estimate_tokens("abcd日本"), 3)
 
 
 if __name__ == "__main__":
