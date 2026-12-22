@@ -2,7 +2,6 @@
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -30,6 +29,15 @@ PY = os.environ.get(
     "MUSE_MEMORY_KB_PYTHON",
     "/home/hatch/workspace/tools/python-standalone/bin/python3",
 )
+REPO_CORPUS = REPO / "benchmarks" / "corpus"
+_TEST_CORPUS_ARTIFACTS = frozenset(
+    {
+        "scale-8",
+        "scale-8.db",
+        "scale-12",
+        "scale-12.db",
+    }
+)
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -40,6 +48,13 @@ class BenchmarkTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+        if REPO_CORPUS.is_dir():
+            for name in _TEST_CORPUS_ARTIFACTS:
+                path = REPO_CORPUS / name
+                self.assertFalse(
+                    path.exists(),
+                    msg=f"benchmark test must not write repo corpus: {path}",
+                )
 
     def test_gen_corpus_deterministic_hash(self):
         gen_corpus.generate_corpus(self.corpus, n_files=12, seed=99)
@@ -130,6 +145,26 @@ class BenchmarkTests(unittest.TestCase):
         self.assertTrue(errors)
         self.assertEqual(before, after)
 
+    def test_correctness_gate_records_backend_exception(self):
+        import muse_memory_kb as mkb
+
+        gen_corpus.generate_corpus(self.corpus, n_files=12, seed=7)
+        mkb.build(self.corpus, self.db, "muse")
+        manifest = Path(self.corpus) / "manifest.json"
+        queries = _load_queries(manifest)
+        backends = list(_build_backends(include_rg=False))
+
+        def broken_search(_c: str, _d: str, _q: str) -> StageOut:
+            raise json.JSONDecodeError("bad", "{}", 0)
+
+        from benchmarks.run_benchmark import Backend
+
+        backends.append(
+            Backend("B", "broken_json", "broken", broken_search, None)
+        )
+        errors = run_correctness_gate(self.corpus, self.db, backends, queries)
+        self.assertTrue(errors)
+
     def test_main_exit_one_on_gate_failure_no_results_touch(self):
         before = RESULTS_PATH.read_text(encoding="utf-8") if RESULTS_PATH.is_file() else ""
         fake = {
@@ -148,26 +183,20 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(before, after)
 
     def test_gate_only_does_not_rewrite_results_md(self):
+        corpus_base = Path(self.tmp) / "bench_corpus"
+        corpus_base.mkdir(parents=True, exist_ok=True)
         before = RESULTS_PATH.read_text(encoding="utf-8") if RESULTS_PATH.is_file() else ""
-        proc = subprocess.run(
-            [
-                PY,
-                str(REPO / "benchmarks" / "run_benchmark.py"),
-                "--scales",
-                "8",
-                "--gate-only",
-            ],
-            cwd=str(REPO),
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        with mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base):
+            main(["--scales", "8", "--gate-only"])
         after = RESULTS_PATH.read_text(encoding="utf-8") if RESULTS_PATH.is_file() else ""
         self.assertEqual(before, after)
 
     def test_benchmark_scale_small_corpus_rows_and_breakeven(self):
         backends = _build_backends(include_rg=shutil.which("rg") is not None)
-        sr = benchmark_scale(8, seed=11, backends=backends, skip_measure=False)
+        corpus_base = Path(self.tmp) / "bench_corpus"
+        corpus_base.mkdir(parents=True, exist_ok=True)
+        with mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base):
+            sr = benchmark_scale(8, seed=11, backends=backends, skip_measure=False)
         self.assertEqual(sr["gate_errors"], [], msg="\n".join(sr["gate_errors"][:20]))
         meas = sr["measurements"]
         self.assertIsNotNone(meas)
@@ -192,12 +221,11 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(be, _breakeven(meas["build_ms"], cli_med, scan_med))
 
     def test_sqlite_scan_kind_q5_q6_like(self):
-        import muse_memory_kb as mkb
-
-        gen_corpus.generate_corpus(self.corpus, n_files=12, seed=7)
-        mkb.build(self.corpus, self.db, "muse")
         backends = _build_backends(include_rg=False)
-        sr = benchmark_scale(12, seed=7, backends=backends, skip_measure=False)
+        corpus_base = Path(self.tmp) / "bench_corpus"
+        corpus_base.mkdir(parents=True, exist_ok=True)
+        with mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base):
+            sr = benchmark_scale(12, seed=7, backends=backends, skip_measure=False)
         self.assertEqual(sr["gate_errors"], [])
         meas = sr["measurements"]
         for qid, expected in [
