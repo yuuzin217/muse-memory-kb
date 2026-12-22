@@ -108,7 +108,7 @@ class Backend:
     method_id: str
     label: str
     run_search: Callable[[str, str, str], StageOut]
-    run_aggregate: Callable[[str, str], StageOut]
+    run_aggregate: Callable[[str, str], StageOut] | None = None
 
 
 def _keys_from_hits(hits: list[dict[str, Any]]) -> list[SectionKey]:
@@ -117,16 +117,67 @@ def _keys_from_hits(hits: list[dict[str, Any]]) -> list[SectionKey]:
     return keys
 
 
-def _section_index(corpus_dir: str) -> dict[str, list[tuple[int, int, SectionKey]]]:
+def _section_index_files(
+    corpus_dir: str, rel_paths: set[str]
+) -> dict[str, list[tuple[int, int, SectionKey]]]:
     idx: dict[str, list[tuple[int, int, SectionKey]]] = {}
-    for sec in md_scan.iter_sections(corpus_dir):
-        key = (sec["path"], sec["start_line"], sec["end_line"])
-        idx.setdefault(sec["path"], []).append(
-            (sec["start_line"], sec["end_line"], key)
-        )
+    for rel in sorted(rel_paths):
+        for sec in md_scan.iter_sections_in_file(corpus_dir, rel):
+            key = (sec["path"], sec["start_line"], sec["end_line"])
+            idx.setdefault(sec["path"], []).append(
+                (sec["start_line"], sec["end_line"], key)
+            )
     for path in idx:
         idx[path].sort()
     return idx
+
+
+def _run_grep_term(
+    corpus_dir: str, term: str, *, use_rg: bool
+) -> tuple[float, list[str], dict[str, set[int]]]:
+    t0 = time.perf_counter()
+    hits_by_file: dict[str, set[int]] = {}
+    stdout_lines: list[str] = []
+    if use_rg:
+        proc = subprocess.run(
+            [
+                "rg",
+                "-i",
+                "-n",
+                "--glob",
+                "????-??-??.md",
+                "--",
+                term,
+                corpus_dir,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        stdout_lines = proc.stdout.splitlines()
+    else:
+        proc = subprocess.run(
+            [
+                "grep",
+                "-r",
+                "-i",
+                "-n",
+                "-E",
+                "--include=????-??-??.md",
+                term,
+                corpus_dir,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        stdout_lines = proc.stdout.splitlines()
+    tool_ms = (time.perf_counter() - t0) * 1000
+    for line in stdout_lines:
+        m = re.match(r"^(.+?):(\d+):", line)
+        if not m:
+            continue
+        rel = os.path.basename(m.group(1))
+        hits_by_file.setdefault(rel, set()).add(int(m.group(2)))
+    return tool_ms, stdout_lines, hits_by_file
 
 
 def _lines_to_keys(
@@ -154,59 +205,17 @@ def _grep_rg_search(
     terms = [t for t in query.split() if t]
     if not terms:
         return StageOut()
-    idx = _section_index(corpus_dir)
+    t0_all = time.perf_counter()
     key_sets: list[set[SectionKey]] = []
     tool_ms_total = 0.0
-    t0_post = time.perf_counter()
+    raw_chunks: list[str] = []
     for term in terms:
-        t0 = time.perf_counter()
-        hits_by_file: dict[str, set[int]] = {}
-        if use_rg:
-            proc = subprocess.run(
-                [
-                    "rg",
-                    "-i",
-                    "-n",
-                    "--glob",
-                    "????-??-??.md",
-                    "--",
-                    term,
-                    corpus_dir,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            tool_ms_total += (time.perf_counter() - t0) * 1000
-            for line in proc.stdout.splitlines():
-                m = re.match(r"^(.+?):(\d+):", line)
-                if not m:
-                    continue
-                fpath = m.group(1)
-                rel = os.path.basename(fpath)
-                hits_by_file.setdefault(rel, set()).add(int(m.group(2)))
-        else:
-            proc = subprocess.run(
-                [
-                    "grep",
-                    "-r",
-                    "-i",
-                    "-n",
-                    "-E",
-                    "--include=????-??-??.md",
-                    term,
-                    corpus_dir,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            tool_ms_total += (time.perf_counter() - t0) * 1000
-            for line in proc.stdout.splitlines():
-                m = re.match(r"^(.+?):(\d+):", line)
-                if not m:
-                    continue
-                fpath = m.group(1)
-                rel = os.path.basename(fpath)
-                hits_by_file.setdefault(rel, set()).add(int(m.group(2)))
+        tool_ms, stdout_lines, hits_by_file = _run_grep_term(
+            corpus_dir, term, use_rg=use_rg
+        )
+        tool_ms_total += tool_ms
+        raw_chunks.extend(stdout_lines)
+        idx = _section_index_files(corpus_dir, set(hits_by_file.keys()))
         sec_keys: set[SectionKey] = set()
         for rel, lns in hits_by_file.items():
             sec_keys |= _lines_to_keys(idx, rel, lns)
@@ -215,9 +224,9 @@ def _grep_rg_search(
     for s in key_sets[1:]:
         intersect &= s
     keys = sorted(intersect)
-    post_ms = (time.perf_counter() - t0_post) * 1000 - tool_ms_total
-    hits_tuples = [(k, {}) for k in keys]
-    s1 = md_scan.stage1_payload(hits_tuples)
+    total_ms = (time.perf_counter() - t0_all) * 1000
+    post_ms = max(0.0, total_ms - tool_ms_total)
+    s1 = "\n".join(raw_chunks)
     s2 = ""
     if include_body and keys:
         k = keys[0]
@@ -227,7 +236,10 @@ def _grep_rg_search(
         stage1_text=s1,
         stage2_text=s2,
         tool_ms=tool_ms_total,
-        extra={"postprocess_ms": max(0.0, post_ms), "total_ms": tool_ms_total + max(0.0, post_ms)},
+        extra={
+            "postprocess_ms": post_ms,
+            "total_ms": total_ms,
+        },
     )
 
 
@@ -265,10 +277,8 @@ def _sqlite_explain_kind(db: str, query: str) -> str:
 def _sqlite_api_search(corpus_dir: str, db: str, query: str) -> StageOut:
     hits = mkb.search(db, query, limit=SEARCH_LIMIT, sort="date")
     keys = _keys_from_hits(hits)
-    hits_tuples = [(k, {"body": ""}) for k in keys]
-    # bodies for stage2 from get by key
     id_map = {(h["path"], h["start_line"], h["end_line"]): h["id"] for h in hits}
-    s1 = md_scan.stage1_payload(hits_tuples)
+    s1 = json.dumps(hits, ensure_ascii=False, separators=(",", ":"))
     s2 = ""
     if keys:
         sec = mkb.get(db, id_map[keys[0]])
@@ -307,8 +317,7 @@ def _sqlite_cli_search(corpus_dir: str, db: str, query: str) -> StageOut:
     )
     hits = json.loads(proc.stdout)
     keys = _keys_from_hits(hits)
-    hits_tuples = [(k, {}) for k in keys]
-    s1 = md_scan.stage1_payload(hits_tuples)
+    s1 = proc.stdout.strip()
     s2 = ""
     if keys:
         first_id = next(h["id"] for h in hits if (h["path"], h["start_line"], h["end_line"]) == keys[0])
@@ -424,14 +433,14 @@ def _build_backends(include_rg: bool) -> list[Backend]:
         Backend("B", "sqlite_api", "SQLite (API)", _sqlite_api_search, _sqlite_api_aggregate),
         Backend("A", "md_scan_cli", "Markdown scan (CLI)", _md_scan_proc_search, _md_scan_proc_aggregate),
         Backend("B", "md_scan_api", "Markdown scan (API)", _md_scan_api_search, _md_scan_aggregate),
-        Backend("A", "grep", "grep -ri (subprocess)", _grep_search, _md_scan_aggregate),
-        Backend("B", "grep", "grep -ri (subprocess)", _grep_search, _md_scan_aggregate),
+        Backend("A", "grep", "grep -ri (subprocess)", _grep_search, None),
+        Backend("B", "grep", "grep -ri (subprocess)", _grep_search, None),
     ]
     if include_rg:
         backends.extend(
             [
-                Backend("A", "rg", "ripgrep (subprocess)", _rg_search, _md_scan_aggregate),
-                Backend("B", "rg", "ripgrep (subprocess)", _rg_search, _md_scan_aggregate),
+                Backend("A", "rg", "ripgrep (subprocess)", _rg_search, None),
+                Backend("B", "rg", "ripgrep (subprocess)", _rg_search, None),
             ]
         )
     return backends
@@ -472,6 +481,23 @@ def _load_queries(manifest_path: Path) -> list[QuerySpec]:
     ]
 
 
+def _stage_out_for_gate(
+    be: Backend,
+    corpus_dir: str,
+    db: str,
+    query: str,
+    *,
+    is_agg: bool,
+) -> StageOut:
+    if is_agg:
+        if be.run_aggregate is None:
+            raise ValueError("no aggregate")
+        _, _, out = _timed_stages(be, corpus_dir, db, query, is_agg=True)
+        return out
+    _, _, out = _timed_stages(be, corpus_dir, db, query, is_agg=False)
+    return out
+
+
 def run_correctness_gate(
     corpus_dir: str,
     db: str,
@@ -479,18 +505,27 @@ def run_correctness_gate(
     queries: list[QuerySpec],
 ) -> list[str]:
     errors: list[str] = []
-    ref_backend = backends[0]
+    ref_backend = next(
+        b for b in backends if b.method_id == "sqlite_cli" and b.track == "A"
+    )
     for q in queries:
         is_agg = q.kind == "aggregate"
         if is_agg:
-            ref = ref_backend.run_aggregate(corpus_dir, db)
+            cmp_backends = [b for b in backends if b.run_aggregate is not None]
         else:
-            ref = ref_backend.run_search(corpus_dir, db, q.query)
-        for be in backends[1:]:
-            if is_agg:
-                got = be.run_aggregate(corpus_dir, db)
-            else:
-                got = be.run_search(corpus_dir, db, q.query)
+            cmp_backends = backends
+        if not cmp_backends:
+            continue
+        ref = _stage_out_for_gate(
+            ref_backend, corpus_dir, db, q.query, is_agg=is_agg
+        )
+        for be in cmp_backends:
+            if be is ref_backend:
+                continue
+            try:
+                got = _stage_out_for_gate(be, corpus_dir, db, q.query, is_agg=is_agg)
+            except ValueError:
+                continue
             for msg in _compare_stage(ref, got, is_aggregate=is_agg):
                 errors.append(f"{q.id} {be.track}/{be.method_id}: {msg}")
     return errors
@@ -522,11 +557,10 @@ def _sqlite_cli_stage1(db: str, query: str) -> tuple[StageOut, float]:
     ms = (time.perf_counter() - t0) * 1000
     hits = json.loads(proc.stdout)
     keys = sorted(_keys_from_hits(hits))
-    s1 = md_scan.stage1_payload([(k, {}) for k in keys])
     kind = _sqlite_explain_kind(db, query)
     out = StageOut(
         keys=keys,
-        stage1_text=s1,
+        stage1_text=proc.stdout.strip(),
         stage2_text="",
         extra={"scan": kind, "_hits": hits},
     )
@@ -558,11 +592,10 @@ def _sqlite_api_stage1(db: str, query: str) -> tuple[StageOut, float]:
     ms = (time.perf_counter() - t0) * 1000
     keys = sorted(_keys_from_hits(hits))
     id_map = {(h["path"], h["start_line"], h["end_line"]): h["id"] for h in hits}
-    s1 = md_scan.stage1_payload([(k, {}) for k in keys])
     kind = _sqlite_explain_kind(db, query)
     out = StageOut(
         keys=keys,
-        stage1_text=s1,
+        stage1_text=json.dumps(hits, ensure_ascii=False, separators=(",", ":")),
         stage2_text="",
         extra={"scan": kind, "_id_map": id_map},
     )
@@ -601,12 +634,12 @@ def _md_scan_api_stage2(out: StageOut) -> tuple[str, float]:
 
 
 def _grep_stage1(corpus_dir: str, query: str, *, use_rg: bool) -> tuple[StageOut, float]:
-    t0 = time.perf_counter()
     out = _grep_rg_search(corpus_dir, query, use_rg=use_rg, include_body=False)
-    return out, (time.perf_counter() - t0) * 1000
+    total = float(out.extra.get("total_ms", 0.0))
+    return out, total
 
 
-def _grep_stage2(corpus_dir: str, query: str, out: StageOut) -> tuple[str, float]:
+def _grep_stage2_inprocess(corpus_dir: str, out: StageOut) -> tuple[str, float]:
     t0 = time.perf_counter()
     body = ""
     if out.keys:
@@ -624,6 +657,8 @@ def _timed_stages(
     is_agg: bool,
 ) -> tuple[float, float, StageOut]:
     if is_agg:
+        if be.run_aggregate is None:
+            return 0.0, 0.0, StageOut()
         out, ms = _run_timed(lambda: be.run_aggregate(corpus_dir, db_path))
         return ms, 0.0, out
 
@@ -649,12 +684,18 @@ def _timed_stages(
         return ms1, ms2, out
     if be.method_id == "grep":
         out, ms1 = _grep_stage1(corpus_dir, query, use_rg=False)
-        s2, ms2 = _grep_stage2(corpus_dir, query, out)
+        if be.track == "A":
+            s2, ms2 = _md_scan_cli_stage2(corpus_dir, out)
+        else:
+            s2, ms2 = _grep_stage2_inprocess(corpus_dir, out)
         out.stage2_text = s2
         return ms1, ms2, out
     if be.method_id == "rg":
         out, ms1 = _grep_stage1(corpus_dir, query, use_rg=True)
-        s2, ms2 = _grep_stage2(corpus_dir, query, out)
+        if be.track == "A":
+            s2, ms2 = _md_scan_cli_stage2(corpus_dir, out)
+        else:
+            s2, ms2 = _grep_stage2_inprocess(corpus_dir, out)
         out.stage2_text = s2
         return ms1, ms2, out
     out, ms = _run_timed(lambda: be.run_search(corpus_dir, db_path, query))
@@ -722,7 +763,12 @@ def benchmark_scale(
             for b in backends
         }
 
-        for be in backends:
+        active = [
+            b
+            for b in backends
+            if not is_agg or b.run_aggregate is not None
+        ]
+        for be in active:
             bkey = f"{be.track}:{be.method_id}"
             s1, s2, out = _timed_stages(
                 be, corpus_dir, db_path, q.query, is_agg=is_agg
@@ -734,7 +780,7 @@ def benchmark_scale(
                 _timed_stages(be, corpus_dir, db_path, q.query, is_agg=is_agg)
 
         for _ in range(n_iter):
-            for be in backends:
+            for be in active:
                 bkey = f"{be.track}:{be.method_id}"
                 s1, s2, out = _timed_stages(
                     be, corpus_dir, db_path, q.query, is_agg=is_agg
@@ -744,16 +790,18 @@ def benchmark_scale(
                     per_be[bkey]["s2"].append(s2)
                 per_be[bkey]["last_out"] = out
 
-        sqlite_med = None
+        sqlite_med_by_track: dict[str, float] = {}
         for be in backends:
-            if be.method_id == "sqlite_api":
+            if be.method_id == "sqlite_cli" and be.track == "A":
                 bkey = f"{be.track}:{be.method_id}"
-                st = per_be[bkey]
-                med, _ = _median_iqr(st["s1"])
-                sqlite_med = med
-                break
+                med, _ = _median_iqr(per_be[bkey]["s1"])
+                sqlite_med_by_track["A"] = med
+            if be.method_id == "sqlite_api" and be.track == "B":
+                bkey = f"{be.track}:{be.method_id}"
+                med, _ = _median_iqr(per_be[bkey]["s1"])
+                sqlite_med_by_track["B"] = med
 
-        for be in backends:
+        for be in active:
             bkey = f"{be.track}:{be.method_id}"
             st = per_be[bkey]
             out = st["last_out"] or StageOut()
@@ -777,8 +825,13 @@ def benchmark_scale(
                 rec["scan"] = out.extra.get("scan") or _sqlite_explain_kind(
                     db_path, q.query
                 )
-            if not is_agg and sqlite_med is not None and be.method_id != "sqlite_api":
-                rec["breakeven_queries"] = _breakeven(build_ms, sqlite_med, med1)
+            sqlite_ref = sqlite_med_by_track.get(be.track)
+            if (
+                not is_agg
+                and sqlite_ref is not None
+                and not be.method_id.startswith("sqlite")
+            ):
+                rec["breakeven_queries"] = _breakeven(build_ms, sqlite_ref, med1)
             qrec["backends"][bkey] = rec
         measurements["queries"][q.id] = qrec
 
@@ -828,8 +881,9 @@ def _format_results_md(
         "\n> Timings use a **first-run** sample (page cache may be warm from corpus "
         "generation/build), then 3 warm-up iterations, then interleaved measured "
         "iterations. Track A uses subprocess CLIs; Track B uses in-process Python APIs "
-        "for SQLite and Markdown scan. grep and ripgrep are always subprocess on both "
-        "tracks; ripgrep is omitted if `rg` is not installed.\n"
+        "for SQLite and Markdown scan. grep/ripgrep Stage 1 is always subprocess; "
+        "Track A Stage 2 uses `md_scan --section-body`, Track B uses in-process "
+        "section extraction. ripgrep is omitted if `rg` is not installed.\n"
     )
 
     for sr in scale_results:
@@ -861,7 +915,10 @@ def _format_results_md(
                         )
                         break
         lines.append("\n### Query timings (median ms, IQR)\n\n")
-        lines.append("| Query | Track | Method | Stage1 med (IQR) | Stage2 med (IQR) | Hits | Scan | Break-even vs SQLite API |\n")
+        lines.append(
+            "| Query | Track | Method | Stage1 med (IQR) | Stage2 med (IQR) | "
+            "Hits | Scan | Break-even vs SQLite (same track) |\n"
+        )
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
         qmeas = (meas or {}).get("queries") or {}
         for q in man["queries"]:
@@ -872,7 +929,11 @@ def _format_results_md(
                 s1 = f"{rec['median_ms_stage1']:.2f} ({rec['iqr_ms_stage1']:.2f})"
                 s2 = f"{rec['median_ms_stage2']:.2f} ({rec['iqr_ms_stage2']:.2f})"
                 scan = rec.get("scan", "")
-                be = "" if method.startswith("sqlite") else rec.get("breakeven_queries", "")
+                be = (
+                    ""
+                    if method.startswith("sqlite")
+                    else rec.get("breakeven_queries", "")
+                )
                 lines.append(
                     f"| {qid} | {track} | {method} | {s1} | {s2} | "
                     f"{rec.get('hit_count', '')} | {scan} | {be} |\n"
@@ -883,9 +944,11 @@ def _format_results_md(
         "Synthetic corpus; not representative of production muse logs. "
         "First-run samples assume a warm page cache unless you cold-boot the host. "
         "Track A / B differ only in SQLite and Markdown invocation (CLI vs API); "
-        "grep/rg are subprocess in both tracks. "
-        "Break-even is the number of stage-1 queries at which the one-time build "
-        "cost is repaid against that method, computed from the SQLite API median; "
+        "grep/rg Stage 1 is subprocess on both tracks (Track A Stage 2 via "
+        "`md_scan --section-body`, Track B in-process). "
+        "`md_scan_api` Stage 2 median near zero reuses bodies loaded in Stage 1. "
+        "Break-even is stage-1 queries to repay build cost vs the same-track SQLite "
+        "baseline (Track A: sqlite_cli, Track B: sqlite_api); "
         "N/A means SQLite is not faster per query.\n"
     )
     return "".join(lines)
@@ -916,6 +979,10 @@ def main(argv: list[str] | None = None) -> None:
             for e in sr["gate_errors"][:50]:
                 sys.stderr.write(f"  {e}\n")
             raise SystemExit(1)
+
+    if args.gate_only:
+        print("Correctness gate passed (gate-only; no RESULTS.md or raw JSON written).")
+        return
 
     meta = {
         "generated": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),

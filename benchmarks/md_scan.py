@@ -75,22 +75,34 @@ def _collect_muse_files(folder: str) -> list[str]:
     return paths
 
 
+def iter_sections_in_file(corpus_dir: str, rel_path: str) -> list[dict[str, Any]]:
+    """Yield sections for one YYYY-MM-DD.md file (basename path only)."""
+    if not DATE_FILE.match(os.path.basename(rel_path)):
+        return []
+    full = os.path.join(corpus_dir, os.path.basename(rel_path))
+    if not os.path.isfile(full) or os.path.islink(full):
+        return []
+    text = mkb._read_text_file(full)
+    rel = os.path.basename(full)
+    _meta, _body, fm_lines = mkb.parse_frontmatter_and_body(text)
+    out: list[dict[str, Any]] = []
+    for title, start, end, body in mkb.split_sections(text, skip_first_lines=fm_lines):
+        out.append(
+            {
+                "path": rel,
+                "start_line": start,
+                "end_line": end,
+                "title": title,
+                "body": body,
+            }
+        )
+    return out
+
+
 def iter_sections(corpus_dir: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for p in _collect_muse_files(corpus_dir):
-        text = mkb._read_text_file(p)
-        rel = os.path.basename(p)
-        _meta, _body, fm_lines = mkb.parse_frontmatter_and_body(text)
-        for title, start, end, body in mkb.split_sections(text, skip_first_lines=fm_lines):
-            out.append(
-                {
-                    "path": rel,
-                    "start_line": start,
-                    "end_line": end,
-                    "title": title,
-                    "body": body,
-                }
-            )
+        out.extend(iter_sections_in_file(corpus_dir, os.path.basename(p)))
     return out
 
 
