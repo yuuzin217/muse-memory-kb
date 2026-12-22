@@ -236,73 +236,44 @@ class BenchmarkTests(unittest.TestCase):
 
 
 class BenchmarkRepoCorpusGuardTests(unittest.TestCase):
-    """Meta-tests: leak guard tolerates pre-existing corpus; detects new entries."""
+    """Meta-tests: run real BenchmarkTests setUp/tearDown against patched REPO_CORPUS."""
 
-    def test_entry_diff_no_false_positive_when_preexisting(self):
+    def _run_case_lifecycle(self, case: BenchmarkTests) -> None:
+        case.setUp()
+        try:
+            getattr(case, case._testMethodName)()
+        finally:
+            case.tearDown()
+
+    def test_benchmark_tests_teardown_no_false_positive_with_preexisting(self):
         with tempfile.TemporaryDirectory() as tmp:
-            corpus = Path(tmp) / "corpus"
-            corpus.mkdir()
-            (corpus / "scale-8").mkdir()
-            (corpus / "scale-8.db").touch()
+            fake_corpus = Path(tmp) / "corpus"
+            fake_corpus.mkdir()
+            (fake_corpus / "scale-8").mkdir()
+            (fake_corpus / "scale-8.db").touch()
 
-            def names():
-                return frozenset(p.name for p in corpus.iterdir())
+            with mock.patch(f"{__name__}.REPO_CORPUS", fake_corpus):
+                case = BenchmarkTests(methodName="test_estimate_tokens_formula")
+                self._run_case_lifecycle(case)
 
-            before = names()
-            after = names()
-            self.assertFalse(after - before)
+    def test_benchmark_tests_teardown_detects_new_repo_corpus_writes(self):
+        class LeakyBenchmarkTests(BenchmarkTests):
+            def test_writes_repo_corpus(self):
+                REPO_CORPUS.mkdir(parents=True, exist_ok=True)
+                (REPO_CORPUS / "scale-12").mkdir()
 
-    def test_entry_diff_detects_new_repo_corpus_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            corpus = Path(tmp) / "corpus"
-            corpus.mkdir()
-            before = frozenset(p.name for p in corpus.iterdir())
-            (corpus / "scale-12").mkdir()
-            after = frozenset(p.name for p in corpus.iterdir())
-            leaked = after - before
-            self.assertEqual(leaked, frozenset({"scale-12"}))
+            fake_corpus = Path(tmp) / "corpus"
+            fake_corpus.mkdir()
 
-
-class BenchmarkTestsPreexistingCorpus(unittest.TestCase):
-    """Pure unit test must pass tearDown when scale-8 already exists in repo corpus."""
-
-    _created_repo_corpus_entries: list[Path] = []
-
-    @classmethod
-    def setUpClass(cls):
-        REPO_CORPUS.mkdir(parents=True, exist_ok=True)
-        for name in ("scale-8", "scale-8.db"):
-            path = REPO_CORPUS / name
-            if path.exists():
-                continue
-            if name.endswith(".db"):
-                path.touch()
-            else:
-                path.mkdir()
-            cls._created_repo_corpus_entries.append(path)
-
-    @classmethod
-    def tearDownClass(cls):
-        for path in reversed(cls._created_repo_corpus_entries):
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
-        cls._created_repo_corpus_entries.clear()
-
-    def setUp(self):
-        self._repo_corpus_before = _repo_corpus_entry_names()
-
-    def tearDown(self):
-        after = _repo_corpus_entry_names()
-        leaked = after - self._repo_corpus_before
-        self.assertFalse(
-            leaked,
-            msg=f"benchmark test must not add repo corpus entries: {sorted(leaked)}",
-        )
-
-    def test_pure_unit_survives_teardown_with_preexisting_scale8(self):
-        self.assertEqual(md_scan.estimate_tokens("abcd日本"), 3)
+            with mock.patch(f"{__name__}.REPO_CORPUS", fake_corpus):
+                case = LeakyBenchmarkTests(methodName="test_writes_repo_corpus")
+                case.setUp()
+                try:
+                    case.test_writes_repo_corpus()
+                finally:
+                    with self.assertRaises(AssertionError):
+                        case.tearDown()
 
 
 if __name__ == "__main__":
