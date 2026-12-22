@@ -64,6 +64,12 @@ muse-memory-kb search /tmp/muse.db -- -TODO fixme
 
 `build` / `search` / `get` / `stats` を import して利用できます（`sql` は CLI のみ）。
 
+## ベンチマーク
+
+Markdown の全走査（素朴な Python 走査、`grep`、`ripgrep`）とこの SQLite インデックスを比べる再現可能なベンチマークが [`benchmarks/`](benchmarks/README.md) にあります。全方式が同じ節単位のヒットを返すことを正しさゲートで保証し、インデックスの構築コストを含めた損益分岐クエリ数も出しています。
+
+実測結果は [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) です。基準 VM の合成コーパス 580 ファイル（47,317 節）では、稀な語の検索が SQLite API で約 9 ms、素朴な走査で約 1.5 秒でした。インデックス側のコストは初回の構築が約 2.4 分、サイズは Markdown の約 4.6 倍です。
+
 ## ライセンス
 
 MIT — [LICENSE](LICENSE)
