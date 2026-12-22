@@ -83,7 +83,7 @@ kb.stats("muse.db")
 
 A reproducible benchmark comparing Markdown full scans (naive Python scan, `grep`, `ripgrep`) against this SQLite index lives in [`benchmarks/`](benchmarks/README.md). All methods must return the same section-level hits — a correctness gate enforces it — and break-even query counts account for the index build cost.
 
-Measured results are in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md). On the reference VM at 580 files (47,317 sections), a rare-term search takes about 9 ms via the SQLite API versus about 1.5 s for the naive scan; the index costs a one-time build of about 2.4 minutes and is about 4.6× the Markdown size.
+Measured results are in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md). On the reference VM with a synthetic corpus of 580 files (47,317 sections), a rare-term search takes about 9 ms via the SQLite API versus about 1.5 s for the naive scan; the index costs a one-time build of about 2.4 minutes and is about 4.6× the Markdown size.
 
 ## License
 
