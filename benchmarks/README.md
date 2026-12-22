@@ -54,7 +54,7 @@ Defined in `manifest.json` when the corpus is generated (seed-controlled DF):
 - **median (IQR)**: 15 iterations at 58/580 files, 5 at 5,800; iterations are **interleaved** across backends per query.
 - **Scan**: SQLite `EXPLAIN QUERY PLAN` → `FTS5` vs table `SCAN` (LIKE).
 - **Breakeven**: `ceil(build_ms / (method_median − same_track_sqlite_median))` per search query (Track A vs `sqlite_cli`, Track B vs `sqlite_api`); `N/A` if SQLite is not faster. Omitted on SQLite rows.
-- **Output size**: UTF-8 bytes, characters, and estimated tokens (`non_ascii_chars + ascii_chars / 4`) from each method’s **raw** stage-1/2 output (CLI stdout, API/CLI JSON, or grep line text)—not the normalized hit-list payload used only for equivalence checks.
+- **Output size**: UTF-8 bytes, characters, and estimated tokens (`non_ascii_chars + ascii_chars / 4`). **Stage 1** uses each method’s raw output (CLI stdout, in-process JSON, or grep/rg line text). **Stage 2** uses the extracted section body for the first hit (same text across methods by specification; not Stage 1 payloads).
 
 ## Scales
 
