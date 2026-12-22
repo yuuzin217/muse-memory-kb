@@ -122,7 +122,9 @@ def _choose_sections(
 ) -> set[int]:
     exclude = exclude or set()
     pool = [i for i in range(total) if i not in exclude]
-    count = min(count, len(pool))
+    count = max(0, min(count, len(pool)))
+    if count == 0:
+        return set()
     return set(rng.sample(pool, count))
 
 
@@ -137,22 +139,22 @@ def _build_queries_and_embed(
     bodies = [_fill_body(rng, s.body_len, s.with_fence) for s in slots]
 
     def pct(n: float) -> int:
-        return max(1, int(round(total * n)))
+        return max(0, int(round(total * n)))
 
-    rare_n = max(1, int(round(total * 0.001)))
+    rare_n = max(1, pct(0.001)) if total else 0
     mid_n = pct(0.02)
     high_n = pct(0.25)
     jp2_n = pct(0.01)
-    and_high_n = 5
-    and_jp_n = 10
+    and_high_n = max(0, min(5, total))
+    and_jp_n = max(0, min(10, total))
 
     t_rare = f"稀語{_random_jp_word(rng, 2)}"
     t_mid = f"中頻{_random_jp_word(rng, 2)}"
     t_high_a = f"高頻甲{_random_jp_word(rng, 2)}"
     t_high_b = f"高頻乙{_random_jp_word(rng, 2)}"
-    t_jp2 = rng.choice(HIRAGANA[:40]) + rng.choice(HIRAGANA[20:60])
-    while len(t_jp2) != 2:
-        t_jp2 = rng.choice(HIRAGANA) + rng.choice(HIRAGANA)
+    # Two-kanji marker token: never emitted by _random_jp_word / body filler pools.
+    marker_kanji = "肴燭"
+    t_jp2 = marker_kanji
     t_long = f"長語{_random_jp_word(rng, 4)}{rng.randint(1000, 9999)}"
 
     s_rare = _choose_sections(rng, total, rare_n)
@@ -171,7 +173,7 @@ def _build_queries_and_embed(
     s_high_b = s_high_b_only | s_both
 
     s_jp2 = _choose_sections(rng, total, jp2_n)
-    s_and_jp = _choose_sections(rng, total, and_jp_n)
+    s_and_jp = _choose_sections(rng, total, and_jp_n, exclude=s_jp2)
 
     for i in s_rare:
         bodies[i] = _inject_marker(bodies[i], t_rare)
@@ -214,9 +216,10 @@ def _build_queries_and_embed(
         t_high_a: len(s_high_a),
         t_high_b: len(s_high_b),
         f"{t_high_a} {t_high_b}": len(s_both),
-        t_jp2: len(s_jp2),
+        t_jp2: len(s_jp2 | s_and_jp),
         f"{t_jp2} {t_long}": len(s_and_jp),
     }
+    # df_sections values are exact injected section counts per query string.
     meta = {
         "total_sections": total,
         "df_sections": df_stats,
