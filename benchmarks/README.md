@@ -8,12 +8,12 @@ From the repo root, using Python 3.11+ with `sqlite3` (FTS5):
 
 ```bash
 python3 benchmarks/gen_corpus.py --out benchmarks/corpus/scale-58 --files 58
-python3 muse_memory_kb.py build benchmarks/corpus/scale-58 /tmp/bench.db muse
+python3 muse_memory_kb.py build benchmarks/corpus/scale-58 /tmp/bench.db --profile muse
 python3 benchmarks/md_scan.py benchmarks/corpus/scale-58 "Redis"
 python3 benchmarks/run_benchmark.py --scales 58
 ```
 
-`run_benchmark.py` regenerates the corpus per scale, builds the DB, runs a **correctness gate** (all backends must agree on hit sets, stage-2 bodies, and monthly aggregates), then measures timings and writes:
+`run_benchmark.py` regenerates the corpus per scale, builds the DB, measures timings, then runs a **correctness gate** (all backends with aggregate support must agree on hit sets, stage-2 bodies, and monthly aggregates). On success it writes:
 
 - `benchmarks/RESULTS.md` — summary tables
 - `benchmarks/results/raw-<timestamp>.json` — full numbers (gitignored)
@@ -25,9 +25,9 @@ Corpus and result artifacts under `benchmarks/corpus/` and `benchmarks/results/`
 | Track | SQLite | Markdown scan | grep / rg |
 | ----- | ------ | ------------- | --------- |
 | **A** | `muse_memory_kb.py` CLI (`search` / `get` / `sql`) | `md_scan.py` subprocess | subprocess |
-| **B** | `muse_memory_kb.search` / `get` in-process | `md_scan` import | subprocess (same as A) |
+| **B** | `muse_memory_kb.search` / `get` in-process | `md_scan` import | subprocess Stage 1; in-process Stage 2 |
 
-grep and ripgrep cannot be in-process; both tracks measure them as subprocesses. If `rg` is not on `PATH`, ripgrep rows are omitted.
+grep/ripgrep Stage 1 is always subprocess. Track A Stage 2 uses `md_scan --section-body`; Track B uses in-process `extract_section`. grep/rg are omitted from **q7** monthly aggregate. If `rg` is not on `PATH`, ripgrep rows are omitted.
 
 ## Work definition (two stages)
 
@@ -53,8 +53,8 @@ Defined in `manifest.json` when the corpus is generated (seed-controlled DF):
 - **first-run** row in JSON: one sample after corpus build (page cache often warm; not a cold-boot metric).
 - **median (IQR)**: 15 iterations at 58/580 files, 5 at 5,800; iterations are **interleaved** across backends per query.
 - **Scan**: SQLite `EXPLAIN QUERY PLAN` → `FTS5` vs table `SCAN` (LIKE).
-- **Breakeven**: `ceil(build_ms / (method_median − sqlite_api_median))` per search query; `N/A` if SQLite is not faster.
-- **Output size**: UTF-8 bytes, characters, and estimated tokens (`non_ascii_chars + ascii_chars / 4`) for stage 1 and 2 payloads.
+- **Breakeven**: `ceil(build_ms / (method_median − same_track_sqlite_median))` per search query (Track A vs `sqlite_cli`, Track B vs `sqlite_api`); `N/A` if SQLite is not faster. Omitted on SQLite rows.
+- **Output size**: UTF-8 bytes, characters, and estimated tokens (`non_ascii_chars + ascii_chars / 4`) from each method’s **raw** stage-1/2 output (CLI stdout, API/CLI JSON, or grep line text)—not the normalized hit-list payload used only for equivalence checks.
 
 ## Scales
 
@@ -62,7 +62,7 @@ Defined in `manifest.json` when the corpus is generated (seed-controlled DF):
 python3 benchmarks/run_benchmark.py --scales 58,580,5800
 ```
 
-`gen_corpus.py --files` must match. Large scales are slow; use `--gate-only` to validate correctness without timing.
+`gen_corpus.py --files` must match. Large scales are slow; use `--gate-only` to validate correctness without timing (does not rewrite `RESULTS.md` or raw JSON).
 
 ## Tests
 
