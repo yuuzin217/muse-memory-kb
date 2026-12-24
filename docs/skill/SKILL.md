@@ -17,7 +17,7 @@ Index Markdown folders into a SQLite FTS5 (trigram) knowledge base for agent wor
 ## Commands
 
 ```bash
-muse-memory-kb build <src> <db> --profile muse|generic
+muse-memory-kb build <src> <db> --profile muse|generic [--json]
 muse-memory-kb stats <db> [--json]
 muse-memory-kb search <db> <terms...> [--limit N] [--sort rank|date] [--raw] [--json]
 muse-memory-kb get <db> <section_id> [--json]

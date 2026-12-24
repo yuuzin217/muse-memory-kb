@@ -10,7 +10,7 @@
 ## Reproduce
 
 ```bash
-/home/hatch/workspace/tools/python-standalone/bin/python3 benchmarks/run_benchmark.py --scales 58,580
+python3 benchmarks/run_benchmark.py --scales 58,580
 ```
 
 > Timings use a **first-run** sample (page cache may be warm from corpus generation/build), then 3 warm-up iterations, then interleaved measured iterations. Track A uses subprocess CLIs; Track B uses in-process Python APIs for SQLite and Markdown scan. grep/ripgrep Stage 1 is always subprocess; Track A Stage 2 uses `md_scan --section-body`, Track B uses in-process section extraction. ripgrep is omitted if `rg` is not installed.

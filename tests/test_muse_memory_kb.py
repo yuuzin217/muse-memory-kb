@@ -14,10 +14,7 @@ sys.path.insert(0, str(REPO))
 
 import muse_memory_kb as mkb  # noqa: E402
 
-PY = os.environ.get(
-    "MUSE_MEMORY_KB_PYTHON",
-    "/home/hatch/workspace/tools/python-standalone/bin/python3",
-)
+PY = os.environ.get("MUSE_MEMORY_KB_PYTHON", sys.executable)
 
 
 class MuseMemoryKBTests(unittest.TestCase):

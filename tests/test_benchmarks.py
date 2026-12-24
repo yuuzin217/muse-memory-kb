@@ -25,10 +25,6 @@ from benchmarks.run_benchmark import (  # noqa: E402
     _load_queries,
 )
 
-PY = os.environ.get(
-    "MUSE_MEMORY_KB_PYTHON",
-    "/home/hatch/workspace/tools/python-standalone/bin/python3",
-)
 REPO_CORPUS = REPO / "benchmarks" / "corpus"
 
 

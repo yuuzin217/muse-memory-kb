@@ -54,7 +54,7 @@ Defined in `manifest.json` when the corpus is generated (seed-controlled DF):
 - **median (IQR)**: 15 iterations at 58/580 files, 5 at 5,800; iterations are **interleaved** across backends per query.
 - **Scan**: SQLite `EXPLAIN QUERY PLAN` → `FTS5` vs table `SCAN` (LIKE).
 - **Breakeven**: `ceil(build_ms / (method_median − same_track_sqlite_median))` per search query (Track A vs `sqlite_cli`, Track B vs `sqlite_api`); `N/A` if SQLite is not faster. Omitted on SQLite rows.
-- **Output size**: UTF-8 bytes, characters, and estimated tokens (`non_ascii_chars + ascii_chars / 4`). **Stage 1** uses each method’s raw output (CLI stdout, in-process JSON, or grep/rg line text). **Stage 2** uses the extracted section body for the first hit (same text across methods by specification; not Stage 1 payloads).
+- **Output size** (raw JSON only; not shown in RESULTS.md): UTF-8 bytes, characters, and estimated tokens (`non_ascii_chars + ascii_chars / 4`). **Stage 1** uses each method’s raw output (CLI stdout, in-process JSON, or grep/rg line text). **Stage 2** uses the extracted section body for the first hit (same text across methods by specification; not Stage 1 payloads).
 
 ## Scales
 
@@ -62,7 +62,7 @@ Defined in `manifest.json` when the corpus is generated (seed-controlled DF):
 python3 benchmarks/run_benchmark.py --scales 58,580,5800
 ```
 
-`gen_corpus.py --files` must match. Large scales are slow; use `--gate-only` to validate correctness without timing (does not rewrite `RESULTS.md` or raw JSON).
+Large scales are slow; use `--gate-only` to validate correctness without timing (does not rewrite `RESULTS.md` or raw JSON).
 
 ## Tests
 
