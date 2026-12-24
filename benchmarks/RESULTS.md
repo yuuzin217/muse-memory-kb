@@ -160,6 +160,7 @@
 ## Scale 5800 files
 
 > Measured on a different host from the scales above: MacBook Air (Apple M5), macOS 26.7.3, Python 3.14.9, SQLite 3.54.1, BSD grep 2.6.0-FreeBSD, ripgrep 14.1.1, 2026-12-24. Compare within this section; absolute times are not comparable with the Linux VM sections above.
+
 - Files: 5800, sections: 482873, corpus MB: 1845.38
 - Build: 560629.7 ms
 - DB size: 8247.58 MB vs Markdown 1845.38 MB (×4.47)
