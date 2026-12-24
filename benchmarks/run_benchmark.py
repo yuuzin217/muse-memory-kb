@@ -853,8 +853,17 @@ def _parse_results_scale_sections(md_text: str) -> dict[int, str]:
         else:
             scope_idx = md_text.find(_SCOPE_HEADING, start)
             end = scope_idx if scope_idx >= 0 else len(md_text)
-        sections[scale] = md_text[start:end]
+        sections[scale] = md_text[start:end].rstrip("\n")
     return sections
+
+
+def _join_scale_section_bodies(sections: dict[int, str]) -> str:
+    """Join parsed scale sections with the same spacing as _format_results_md."""
+    scales = sorted(sections)
+    if not scales:
+        return ""
+    parts = [sections[s] for s in scales]
+    return "\n\n".join(parts) + "\n"
 
 
 def _insert_preservation_header_line(fresh: str, preserved_scales: list[int]) -> str:
@@ -895,7 +904,7 @@ def merge_preserved_scale_sections(
     head = fresh_md[: scale_matches[0].start()]
     scope = fresh_md[scope_idx:]
     head = _insert_preservation_header_line(head, preserved_scales)
-    body = "".join(merged[scale] for scale in sorted(merged))
+    body = _join_scale_section_bodies(merged)
     return head + body + scope
 
 
