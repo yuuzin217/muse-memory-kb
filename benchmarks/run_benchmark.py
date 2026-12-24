@@ -50,6 +50,9 @@ RESULTS_DIR = _REPO / "benchmarks" / "results"
 
 _SCALE_SECTION_HEADING_RE = re.compile(r"^## Scale (\d+) files\n", re.MULTILINE)
 _SCOPE_HEADING = "\n## Scope\n"
+_PRESERVATION_HEADER_RE = re.compile(
+    r"- Preserved scale sections from earlier runs:.*\n"
+)
 
 
 def _git_head() -> str:
@@ -859,34 +862,41 @@ def _insert_preservation_header_line(fresh: str, preserved_scales: list[int]) ->
         return fresh
     nums = ", ".join(str(s) for s in preserved_scales)
     line = f"- Preserved scale sections from earlier runs: {nums}\n"
+    head = _PRESERVATION_HEADER_RE.sub("", fresh)
+    anchor = "\n\n## Reproduce\n"
+    if anchor in head:
+        return head.replace(anchor, "\n" + line + "\n## Reproduce\n", 1)
     marker = "\n## Reproduce\n"
-    if marker not in fresh:
-        return fresh
-    return fresh.replace(marker, "\n" + line + marker, 1)
+    if marker in head:
+        return head.replace(marker, "\n" + line + marker, 1)
+    return head
 
 
 def merge_preserved_scale_sections(
     fresh_md: str, existing_md: str, run_scales: set[int]
 ) -> str:
+    fresh_sections = _parse_results_scale_sections(fresh_md)
     old_sections = _parse_results_scale_sections(existing_md)
-    preserved = [
-        (scale, old_sections[scale])
-        for scale in sorted(old_sections)
-        if scale not in run_scales
-    ]
-    if not preserved:
+    preserved_scales = [s for s in sorted(old_sections) if s not in run_scales]
+    if not preserved_scales:
         return fresh_md
+
+    merged: dict[int, str] = dict(fresh_sections)
+    for scale in preserved_scales:
+        merged[scale] = old_sections[scale]
+
     scope_idx = fresh_md.find(_SCOPE_HEADING)
     if scope_idx < 0:
         return fresh_md
-    head = fresh_md[:scope_idx]
-    scope = fresh_md[scope_idx + 1 :]
-    head = _insert_preservation_header_line(head, [s for s, _ in preserved])
-    out_parts = [head.rstrip("\n"), ""]
-    for _, section_text in preserved:
-        out_parts.append(section_text.rstrip("\n"))
-    out_parts.extend(["", scope.lstrip("\n").rstrip("\n"), ""])
-    return "\n".join(out_parts)
+    scale_matches = list(_SCALE_SECTION_HEADING_RE.finditer(fresh_md))
+    if not scale_matches:
+        return fresh_md
+
+    head = fresh_md[: scale_matches[0].start()]
+    scope = fresh_md[scope_idx:]
+    head = _insert_preservation_header_line(head, preserved_scales)
+    body = "".join(merged[scale] for scale in sorted(merged))
+    return head + body + scope
 
 
 def _format_results_md(
