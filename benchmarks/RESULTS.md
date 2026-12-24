@@ -157,6 +157,79 @@
 | q7_monthly | B | md_scan_api | 1505.96 (29.53) | 0.00 (0.00) |  |  |  |
 | q7_monthly | B | sqlite_api | 168.03 (6.16) | 0.00 (0.00) |  |  |  |
 
+## Scale 5800 files
+
+> Measured on a different host from the scales above: MacBook Air (Apple M5), macOS 26.7.3, Python 3.14.9, SQLite 3.54.1, BSD grep 2.6.0-FreeBSD, ripgrep 14.1.1, 2026-12-24. Compare within this section; absolute times are not comparable with the Linux VM sections above.
+- Files: 5800, sections: 482873, corpus MB: 1845.38
+- Build: 560629.7 ms
+- DB size: 8247.58 MB vs Markdown 1845.38 MB (×4.47)
+
+### Query hit counts (measured)
+
+- q1_rare: 483 sections
+- q2_mid: 9657 sections
+- q3_high: 120718 sections
+- q4_and_high: 5 sections
+- q5_jp2: 4839 sections
+- q6_and_jp2: 10 sections
+
+### Query timings (median ms, IQR)
+
+| Query | Track | Method | Stage1 med (IQR) | Stage2 med (IQR) | Hits | Scan | Break-even vs SQLite (same track) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| q1_rare | A | grep | 13266.25 (305.67) | 144.23 (1.26) | 483 |  | 44 |
+| q1_rare | A | md_scan_cli | 10354.71 (434.85) | 146.76 (7.95) | 483 |  | 56 |
+| q1_rare | A | rg | 963.84 (9.42) | 143.54 (1.11) | 483 |  | 834 |
+| q1_rare | A | sqlite_cli | 291.48 (10.51) | 141.80 (1.56) | 483 | FTS5 |  |
+| q1_rare | B | grep | 13234.24 (384.68) | 1.62 (0.04) | 483 |  | 43 |
+| q1_rare | B | md_scan_api | 10221.47 (270.83) | 0.00 (0.00) | 483 |  | 56 |
+| q1_rare | B | rg | 958.37 (10.01) | 1.63 (0.02) | 483 |  | 617 |
+| q1_rare | B | sqlite_api | 49.24 (1.85) | 0.47 (0.05) | 483 | FTS5 |  |
+| q2_mid | A | grep | 19889.77 (257.11) | 150.00 (6.49) | 9657 |  | 32 |
+| q2_mid | A | md_scan_cli | 10578.38 (338.24) | 144.83 (5.07) | 9657 |  | 66 |
+| q2_mid | A | rg | 7306.90 (70.31) | 146.13 (5.52) | 9657 |  | 106 |
+| q2_mid | A | sqlite_cli | 1981.94 (100.92) | 144.57 (11.09) | 9657 | FTS5 |  |
+| q2_mid | B | grep | 19905.39 (416.31) | 1.75 (0.10) | 9657 |  | 30 |
+| q2_mid | B | md_scan_api | 10361.29 (150.40) | 0.00 (0.00) | 9657 |  | 60 |
+| q2_mid | B | rg | 7297.06 (62.25) | 1.75 (0.05) | 9657 |  | 88 |
+| q2_mid | B | sqlite_api | 908.29 (38.49) | 0.63 (0.30) | 9657 | FTS5 |  |
+| q3_high | A | grep | 21718.82 (386.99) | 144.51 (15.28) | 120718 |  | N/A |
+| q3_high | A | md_scan_cli | 11146.31 (871.14) | 146.64 (4.45) | 120718 |  | N/A |
+| q3_high | A | rg | 9757.06 (406.44) | 146.79 (28.65) | 120718 |  | N/A |
+| q3_high | A | sqlite_cli | 23877.93 (1013.64) | 159.23 (2.96) | 120718 | FTS5 |  |
+| q3_high | B | grep | 21474.84 (425.78) | 1.78 (0.12) | 120718 |  | N/A |
+| q3_high | B | md_scan_api | 11125.74 (505.16) | 0.00 (0.00) | 120718 |  | N/A |
+| q3_high | B | rg | 9855.31 (168.79) | 1.84 (0.08) | 120718 |  | N/A |
+| q3_high | B | sqlite_api | 23413.22 (449.76) | 3.96 (2.31) | 120718 | FTS5 |  |
+| q4_and_high | A | grep | 43557.91 (1186.42) | 164.21 (16.04) | 5 |  | 13 |
+| q4_and_high | A | md_scan_cli | 10753.49 (798.10) | 156.97 (10.62) | 5 |  | 54 |
+| q4_and_high | A | rg | 19780.28 (151.55) | 144.13 (25.74) | 5 |  | 29 |
+| q4_and_high | A | sqlite_cli | 199.78 (25.04) | 157.99 (2.86) | 5 | FTS5 |  |
+| q4_and_high | B | grep | 43441.53 (918.71) | 2.55 (0.10) | 5 |  | 13 |
+| q4_and_high | B | md_scan_api | 10949.88 (422.37) | 0.00 (0.00) | 5 |  | 52 |
+| q4_and_high | B | rg | 19106.52 (561.31) | 2.51 (0.15) | 5 |  | 30 |
+| q4_and_high | B | sqlite_api | 22.42 (0.49) | 0.40 (0.01) | 5 | FTS5 |  |
+| q5_jp2 | A | grep | 18364.64 (405.76) | 162.66 (32.31) | 4839 |  | N/A |
+| q5_jp2 | A | md_scan_cli | 10817.14 (70.43) | 161.47 (28.49) | 4839 |  | N/A |
+| q5_jp2 | A | rg | 5545.35 (296.99) | 133.13 (36.93) | 4839 |  | N/A |
+| q5_jp2 | A | sqlite_cli | 23143.19 (187.26) | 169.42 (1.37) | 4839 | SCAN |  |
+| q5_jp2 | B | grep | 17830.19 (608.69) | 1.79 (0.10) | 4839 |  | N/A |
+| q5_jp2 | B | md_scan_api | 11162.81 (383.61) | 0.00 (0.00) | 4839 |  | N/A |
+| q5_jp2 | B | rg | 5473.42 (213.12) | 1.80 (0.08) | 4839 |  | N/A |
+| q5_jp2 | B | sqlite_api | 23355.43 (91.05) | 0.63 (0.22) | 4839 | SCAN |  |
+| q6_and_jp2 | A | grep | 30674.02 (975.51) | 145.46 (23.00) | 10 |  | 80 |
+| q6_and_jp2 | A | md_scan_cli | 11268.75 (994.88) | 147.43 (13.82) | 10 |  | N/A |
+| q6_and_jp2 | A | rg | 5696.79 (119.12) | 124.27 (6.29) | 10 |  | N/A |
+| q6_and_jp2 | A | sqlite_cli | 23634.00 (4705.53) | 160.71 (10.94) | 10 | SCAN |  |
+| q6_and_jp2 | B | grep | 30854.91 (531.84) | 1.55 (0.11) | 10 |  | 78 |
+| q6_and_jp2 | B | md_scan_api | 11269.96 (330.32) | 0.00 (0.00) | 10 |  | N/A |
+| q6_and_jp2 | B | rg | 5858.76 (285.31) | 1.43 (0.10) | 10 |  | N/A |
+| q6_and_jp2 | B | sqlite_api | 23666.66 (1308.11) | 0.73 (0.09) | 10 | SCAN |  |
+| q7_monthly | A | md_scan_cli | 9324.96 (341.95) | 0.00 (0.00) |  |  |  |
+| q7_monthly | A | sqlite_cli | 15307.52 (74.59) | 0.00 (0.00) |  |  |  |
+| q7_monthly | B | md_scan_api | 9220.73 (421.15) | 0.00 (0.00) |  |  |  |
+| q7_monthly | B | sqlite_api | 15112.23 (109.35) | 0.00 (0.00) |  |  |  |
+
 ## Scope
 
 Synthetic corpus; not representative of production muse logs. First-run samples assume a warm page cache unless you cold-boot the host. Track A / B differ only in SQLite and Markdown invocation (CLI vs API); grep/rg Stage 1 is subprocess on both tracks (Track A Stage 2 via `md_scan --section-body`, Track B in-process). `md_scan_api` Stage 2 median near zero reuses bodies loaded in Stage 1. Break-even is stage-1 queries to repay build cost vs the same-track SQLite baseline (Track A: sqlite_cli, Track B: sqlite_api); N/A means SQLite is not faster per query.
