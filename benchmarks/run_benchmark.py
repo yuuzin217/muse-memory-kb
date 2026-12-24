@@ -993,7 +993,7 @@ def main(argv: list[str] | None = None) -> None:
         "grep": _tool_version(["grep", "--version"]),
         "rg": _tool_version(["rg", "--version"]) if include_rg else "skipped (not installed)",
         "os": platform.platform(),
-        "reproduce_cmd": f"{PY} benchmarks/run_benchmark.py --scales {','.join(str(s) for s in scales)}",
+        "reproduce_cmd": f"python3 benchmarks/run_benchmark.py --scales {','.join(str(s) for s in scales)}",
     }
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)

@@ -24,7 +24,10 @@ English: [`README.md`](README.md)
 ## インストール・実行
 
 ```bash
+# pip（git から）
 pip install "git+https://github.com/yuuzin217/muse-memory-kb"
+
+# またはモジュールを直接実行
 python3 muse_memory_kb.py --help
 ```
 
@@ -38,7 +41,8 @@ python3 muse_memory_kb.py --help
 muse-memory-kb build ./examples/muse /tmp/muse.db --profile muse
 muse-memory-kb stats /tmp/muse.db
 muse-memory-kb search /tmp/muse.db "トリグラム" --limit 5
-muse-memory-kb get /tmp/muse.db 3
+muse-memory-kb get /tmp/muse.db 5
+muse-memory-kb search /tmp/muse.db "サンプル" --sort date   # rank（デフォルト）か date
 ```
 
 ### generic プロファイル
@@ -46,8 +50,8 @@ muse-memory-kb get /tmp/muse.db 3
 ```bash
 muse-memory-kb build ./examples/generic /tmp/generic.db --profile generic
 muse-memory-kb sql /tmp/generic.db "SELECT path, title FROM docs"
-muse-memory-kb search /tmp/generic.db "Overview Redis"
-muse-memory-kb search /tmp/generic.db "Python OR Redis" --raw
+muse-memory-kb search /tmp/generic.db "Overview frontmatter"   # フレーズの AND（デフォルト）
+muse-memory-kb search /tmp/generic.db "Overview OR workflow" --raw
 ```
 
 `-` で始まる検索語は **フラグと誤認しないよう `--` の後**に置きます:
@@ -60,9 +64,33 @@ muse-memory-kb search /tmp/muse.db -- -TODO fixme
 
 全サブコマンドで `--json`（成功時は stdout のみ、エラーは stderr に `{"error": "..."}`）。
 
+```bash
+muse-memory-kb stats /tmp/muse.db --json
+muse-memory-kb search /tmp/muse.db "demo" --json
+```
+
 ## ライブラリ API
 
 `build` / `search` / `get` / `stats` を import して利用できます（`sql` は CLI のみ）。
+
+```python
+import muse_memory_kb as kb
+
+kb.build("examples/muse", "muse.db", profile="muse")
+kb.search("muse.db", "サンプル", limit=10, raw=False, sort="rank")
+kb.get("muse.db", section_id=5)
+kb.stats("muse.db")
+```
+
+## スキーマ
+
+テーブルは2つ：`docs`（`id`, `path`, `title`, `date`, `meta` は JSON テキスト）と `sections`（`id`, `doc_id`, `title`, `start_line`, `end_line`, `body`）。節のタイトルと本文には FTS5 trigram の索引が付きます。参照は `sql` サブコマンドで。
+
+## テスト
+
+```bash
+python3 -m unittest discover -s tests -p 'test_*.py'
+```
 
 ## ベンチマーク
 
