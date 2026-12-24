@@ -870,6 +870,56 @@ class MuseMemoryKBTests(unittest.TestCase):
                 self.assertEqual(n, 0, text)
                 self.assertIn("## Next", body)
 
+    def test_generic_plain_text_omits_none_dates(self):
+        root = os.path.join(self.tmp, "generic")
+        os.makedirs(root)
+        self._write(
+            "docs/overview.md",
+            "# Overview\n\n## Section\n\nalpha beta\n",
+            muse_root=root,
+        )
+        mkb.build(root, self.db, "generic")
+        script = str(REPO / "muse_memory_kb.py")
+        env = os.environ.copy()
+        r_stats = subprocess.run(
+            [PY, script, "stats", self.db],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r_stats.returncode, 0)
+        self.assertIn("Files: 1", r_stats.stdout)
+        self.assertNotIn("None", r_stats.stdout)
+        self.assertNotRegex(r_stats.stdout, r"Files: \d+ \(")
+        r_search = subprocess.run(
+            [PY, script, "search", self.db, "alpha"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r_search.returncode, 0)
+        self.assertNotIn("None", r_search.stdout)
+        self.assertRegex(r_search.stdout, r"#\d+ \| Section \|")
+        sid = mkb.search(self.db, "alpha", limit=1)[0]["id"]
+        r_get = subprocess.run(
+            [PY, script, "get", self.db, str(sid)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(r_get.returncode, 0)
+        self.assertNotIn("None", r_get.stdout)
+        self.assertTrue(r_get.stdout.startswith("# Section |"))
+
+        r_search_json = subprocess.run(
+            [PY, script, "search", self.db, "alpha", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        hits = json.loads(r_search_json.stdout)
+        self.assertIsNone(hits[0]["date"])
+
     def test_missing_sqlite3_json(self):
         fake_dir = os.path.join(self.tmp, "fakepath2")
         os.makedirs(fake_dir)

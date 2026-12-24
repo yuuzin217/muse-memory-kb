@@ -291,53 +291,6 @@ def _fm_list_item_text(stripped: str) -> str:
     return stripped[2:]
 
 
-def _fm_inner_valid(inner_lines: list[str]) -> bool:
-    """Frontmatter requires at least one top-level ``key:`` line.
-
-    Top-level (0-indent) ``- `` list items are allowed only while the current
-    top-level key has an empty value (YAML block list), and only if the block
-    has not started an indented list (see ``list_indent``). Indented ``- `` lines are
-    always valid. Indented non-list lines clear acceptance unless a 0-indent list
-    is in progress (``list_indent == 0``).
-    """
-    seen_key = False
-    accepts_top_list = False
-    list_indent: int | None = None
-    for line in inner_lines:
-        if not line.strip():
-            continue
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            continue
-        indent = _fm_leading_indent(line)
-        if indent > 0:
-            if not seen_key:
-                return False
-            if _fm_stripped_is_list_item(stripped):
-                if list_indent is None:
-                    list_indent = indent
-            elif list_indent != 0:
-                accepts_top_list = False
-            continue
-        if _fm_stripped_is_list_item(stripped):
-            if not accepts_top_list:
-                return False
-            if list_indent is not None and list_indent != 0:
-                return False
-            if list_indent is None:
-                list_indent = 0
-            continue
-        if ":" in line:
-            key, val = line.split(":", 1)
-            if key.strip():
-                seen_key = True
-                accepts_top_list = _fm_key_value_empty_for_list_accept(val)
-                list_indent = None
-                continue
-        return False
-    return seen_key
-
-
 def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
     """meta, body_after_fm, fm_line_count (lines consumed at file start incl. closing ---)."""
     lines = text.splitlines()
@@ -352,9 +305,11 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
             break
     if close_idx is None:
         return {}, text, 0
-    inner = lines[1:close_idx]
-    if not _fm_inner_valid(inner):
-        return {}, text, 0
+
+    fm_invalid = False
+    seen_key = False
+    accepts_top_list = False
+    valid_list_indent: int | None = None
     meta: dict[str, Any] = {}
     i = 1
     while i < close_idx:
@@ -362,23 +317,36 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
         if not line.strip():
             i += 1
             continue
-        if line.startswith((" ", "\t")):
-            i += 1
-            continue
         stripped = line.lstrip()
         if stripped.startswith("#"):
             i += 1
             continue
-        if _fm_stripped_is_list_item(stripped):
-            return {}, text, 0
-        if ":" not in line:
+        indent = _fm_leading_indent(line)
+        if indent > 0:
+            if not seen_key:
+                fm_invalid = True
+                break
+            if _fm_stripped_is_list_item(stripped):
+                if valid_list_indent is None:
+                    valid_list_indent = indent
+            elif valid_list_indent != 0:
+                accepts_top_list = False
             i += 1
             continue
+        if _fm_stripped_is_list_item(stripped):
+            fm_invalid = True
+            break
+        if ":" not in line:
+            fm_invalid = True
+            break
         k, v = line.split(":", 1)
         k = k.strip()
         if not k:
-            i += 1
-            continue
+            fm_invalid = True
+            break
+        seen_key = True
+        accepts_top_list = _fm_key_value_empty_for_list_accept(v)
+        valid_list_indent = None
         if _fm_key_value_empty_for_list_accept(v):
             items: list[Any] = []
             list_indent: int | None = None
@@ -392,8 +360,8 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
                 if stripped_nxt.startswith("#"):
                     j += 1
                     continue
-                indent = _fm_leading_indent(nxt)
-                if indent == 0:
+                indent_nxt = _fm_leading_indent(nxt)
+                if indent_nxt == 0:
                     if _fm_stripped_is_list_item(stripped_nxt):
                         if list_indent is not None and list_indent != 0:
                             break
@@ -405,8 +373,8 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
                     break
                 if _fm_stripped_is_list_item(stripped_nxt):
                     if list_indent is None:
-                        list_indent = indent
-                    if indent == list_indent:
+                        list_indent = indent_nxt
+                    if indent_nxt == list_indent:
                         items.append(_parse_scalar(_fm_list_item_text(stripped_nxt)))
                     j += 1
                     continue
@@ -419,6 +387,9 @@ def parse_frontmatter_and_body(text: str) -> tuple[dict[str, Any], str, int]:
             continue
         meta[k] = _parse_scalar(v)
         i += 1
+
+    if fm_invalid or not seen_key:
+        return {}, text, 0
     body = "\n".join(lines[close_idx + 1 :])
     return meta, body, close_idx + 1
 
@@ -542,7 +513,10 @@ def _insert_document(
 
 
 def _build_into_connection(
-    con: sqlite3.Connection, folder: str, profile: str
+    con: sqlite3.Connection,
+    folder: str,
+    profile: str,
+    files: list[str],
 ) -> dict[str, Any]:
     if profile not in ("muse", "generic"):
         raise MuseMemoryKBError(f"Unknown profile: {profile!r} (use muse or generic)")
@@ -551,32 +525,20 @@ def _build_into_connection(
     n_files = 0
     n_secs = 0
 
-    if profile == "muse":
-        files = _collect_muse_files(folder)
-        for p in files:
-            name = os.path.basename(p)
-            date = name[:-3]
-            rel_path = name
-            text = _read_text_file(p)
-            meta, body, fm_lines = parse_frontmatter_and_body(text)
-            title = document_title(body, rel_path)
-            sections = split_sections(text, skip_first_lines=fm_lines)
-            nf, ns = _insert_document(con, rel_path, title, date, meta, sections)
-            n_files += nf
-            n_secs += ns
-    else:
-        files = _collect_generic_files(folder)
-        for p in files:
+    for p in files:
+        if profile == "muse":
+            rel_path = os.path.basename(p)
+            date: str | None = rel_path[:-3]
+        else:
             rel_path = os.path.relpath(p, folder)
-            text = _read_text_file(p)
-            meta, body, fm_lines = parse_frontmatter_and_body(text)
-            title = document_title(body, rel_path)
-            sections = split_sections(text, skip_first_lines=fm_lines)
-            if not sections and not body.strip():
-                sections = []  # frontmatter-only: docs row only
-            nf, ns = _insert_document(con, rel_path, title, None, meta, sections)
-            n_files += nf
-            n_secs += ns
+            date = None
+        text = _read_text_file(p)
+        meta, body, fm_lines = parse_frontmatter_and_body(text)
+        title = document_title(body, rel_path)
+        sections = split_sections(text, skip_first_lines=fm_lines)
+        nf, ns = _insert_document(con, rel_path, title, date, meta, sections)
+        n_files += nf
+        n_secs += ns
 
     con.commit()
     return {"files": n_files, "sections": n_secs, "profile": profile}
@@ -600,15 +562,14 @@ def _atomic_replace_db(tmp_path: str, dbpath: str) -> None:
 
 
 def build(src: str, db: str, profile: str) -> dict[str, Any]:
-    if profile not in ("muse", "generic"):
-        raise MuseMemoryKBError(f"Unknown profile: {profile!r} (use muse or generic)")
     _check_fts_trigram()
     folder = os.path.abspath(src)
-    # Validate source exists before touching output DB
     if profile == "muse":
-        _collect_muse_files(folder)
+        files = _collect_muse_files(folder)
+    elif profile == "generic":
+        files = _collect_generic_files(folder)
     else:
-        _collect_generic_files(folder)
+        raise MuseMemoryKBError(f"Unknown profile: {profile!r} (use muse or generic)")
 
     dbpath = os.path.abspath(db)
     db_dir = os.path.dirname(dbpath) or "."
@@ -620,7 +581,7 @@ def build(src: str, db: str, profile: str) -> dict[str, Any]:
     try:
         con = sqlite3.connect(tmp_path)
         try:
-            result = _build_into_connection(con, folder, profile)
+            result = _build_into_connection(con, folder, profile, files)
         finally:
             con.close()
         _atomic_replace_db(tmp_path, dbpath)
@@ -881,44 +842,19 @@ def _make_argument_parser(json_errors: bool) -> type[_MuseMemoryKBArgumentParser
     return _Parser
 
 
-def _positive_limit(value: str) -> int:
-    try:
-        n = int(value)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(f"invalid limit value: {value!r}") from e
-    if n <= 0:
-        raise argparse.ArgumentTypeError("limit must be a positive integer")
-    if n > _SQLITE_INT_MAX:
-        raise argparse.ArgumentTypeError(
-            f"limit exceeds SQLite INTEGER maximum ({_SQLITE_INT_MAX})"
-        )
-    return n
+def _plain_date_prefix(date: str | None) -> str:
+    return f"{date} | " if date is not None else ""
 
 
-def main(argv: list[str] | None = None) -> None:
-    argv = argv if argv is not None else sys.argv[1:]
-    json_argv = _argv_wants_json(argv)
-    try:
-        _main_impl(argv, json_argv)
-    except SystemExit:
-        raise
-    except MuseMemoryKBError as e:
-        _emit_error(str(e), json_argv)
-        raise SystemExit(1) from e
-    except sqlite3.Error as e:
-        _emit_error(f"SQLite error: {e}", json_argv)
-        raise SystemExit(1) from e
-    except OSError as e:
-        _emit_error(str(e), json_argv)
-        raise SystemExit(1) from e
-    except Exception as e:
-        _emit_error(str(e) or type(e).__name__, json_argv)
-        raise SystemExit(1) from e
+def _plain_stats_files_line(out: dict[str, Any]) -> str:
+    base = f"Files: {out['files']}"
+    if out["date_min"] is not None and out["date_max"] is not None:
+        return f"{base} ({out['date_min']} .. {out['date_max']})"
+    return base
 
 
-def _main_impl(argv: list[str], json_argv: bool) -> None:
-    _require_sqlite3(as_json=json_argv)
-    parser_cls = _make_argument_parser(json_argv)
+def _create_cli_parser(json_errors: bool) -> _MuseMemoryKBArgumentParser:
+    parser_cls = _make_argument_parser(json_errors)
     parser = parser_cls(
         prog="muse-memory-kb",
         description="Index Markdown into SQLite for search → get workflows.",
@@ -959,13 +895,10 @@ def _main_impl(argv: list[str], json_argv: bool) -> None:
     p_sql.add_argument("db")
     p_sql.add_argument("sql", help="SELECT statement")
     p_sql.add_argument("--json", action="store_true")
+    return parser
 
-    try:
-        args = parser.parse_args(argv)
-    except argparse.ArgumentError as e:
-        _emit_error(str(e), json_argv)
-        raise SystemExit(2) from e
 
+def _dispatch_cli_command(args: argparse.Namespace) -> None:
     as_json = getattr(args, "json", False)
     if args.command == "build":
         out = build(args.src, args.db, args.profile)
@@ -981,7 +914,7 @@ def _main_impl(argv: list[str], json_argv: bool) -> None:
         if as_json:
             print(json.dumps(out, ensure_ascii=False))
         else:
-            print(f"Files: {out['files']} ({out['date_min']} .. {out['date_max']})")
+            print(_plain_stats_files_line(out))
             print(
                 f"Sections: {out['sections']} / avg {out['avg_section_chars']} chars / "
                 f"max {out['max_section_chars']} chars"
@@ -999,7 +932,7 @@ def _main_impl(argv: list[str], json_argv: bool) -> None:
                 print("(no matches)")
             for hit in out:
                 print(
-                    f"#{hit['id']} | {hit['date']} | {hit['title']} | "
+                    f"#{hit['id']} | {_plain_date_prefix(hit['date'])}{hit['title']} | "
                     f"{hit['path']}:L{hit['start_line']}-L{hit['end_line']}"
                 )
                 print(f"    …{hit['snippet']}…")
@@ -1012,7 +945,7 @@ def _main_impl(argv: list[str], json_argv: bool) -> None:
             print(json.dumps(out, ensure_ascii=False))
         else:
             print(
-                f"# {out['date']} | {out['title']} | {out['path']}:"
+                f"# {_plain_date_prefix(out['date'])}{out['title']} | {out['path']}:"
                 f"L{out['start_line']}-L{out['end_line']}\n"
             )
             print(out["body"])
@@ -1026,6 +959,52 @@ def _main_impl(argv: list[str], json_argv: bool) -> None:
         else:
             for row in rows:
                 print(" | ".join(str(c) for c in row))
+
+
+def _positive_limit(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"invalid limit value: {value!r}") from e
+    if n <= 0:
+        raise argparse.ArgumentTypeError("limit must be a positive integer")
+    if n > _SQLITE_INT_MAX:
+        raise argparse.ArgumentTypeError(
+            f"limit exceeds SQLite INTEGER maximum ({_SQLITE_INT_MAX})"
+        )
+    return n
+
+
+def main(argv: list[str] | None = None) -> None:
+    argv = argv if argv is not None else sys.argv[1:]
+    json_argv = _argv_wants_json(argv)
+    try:
+        _main_impl(argv, json_argv)
+    except SystemExit:
+        raise
+    except MuseMemoryKBError as e:
+        _emit_error(str(e), json_argv)
+        raise SystemExit(1) from e
+    except sqlite3.Error as e:
+        _emit_error(f"SQLite error: {e}", json_argv)
+        raise SystemExit(1) from e
+    except OSError as e:
+        _emit_error(str(e), json_argv)
+        raise SystemExit(1) from e
+    except Exception as e:
+        _emit_error(str(e) or type(e).__name__, json_argv)
+        raise SystemExit(1) from e
+
+
+def _main_impl(argv: list[str], json_argv: bool) -> None:
+    _require_sqlite3(as_json=json_argv)
+    parser = _create_cli_parser(json_argv)
+    try:
+        args = parser.parse_args(argv)
+    except argparse.ArgumentError as e:
+        _emit_error(str(e), json_argv)
+        raise SystemExit(2) from e
+    _dispatch_cli_command(args)
 
 
 if __name__ == "__main__":

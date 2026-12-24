@@ -48,6 +48,12 @@ RESULTS_PATH = _REPO / "benchmarks" / "RESULTS.md"
 CORPUS_BASE = _REPO / "benchmarks" / "corpus"
 RESULTS_DIR = _REPO / "benchmarks" / "results"
 
+_SCALE_SECTION_HEADING_RE = re.compile(r"^## Scale (\d+) files\n", re.MULTILINE)
+_SCOPE_HEADING = "\n## Scope\n"
+_PRESERVATION_HEADER_RE = re.compile(
+    r"- Preserved scale sections from earlier runs:.*\n"
+)
+
 
 def _git_head() -> str:
     try:
@@ -274,19 +280,6 @@ def _sqlite_explain_kind(db: str, query: str) -> str:
     return "SCAN"
 
 
-def _sqlite_api_search(corpus_dir: str, db: str, query: str) -> StageOut:
-    hits = mkb.search(db, query, limit=SEARCH_LIMIT, sort="date")
-    keys = _keys_from_hits(hits)
-    id_map = {(h["path"], h["start_line"], h["end_line"]): h["id"] for h in hits}
-    s1 = json.dumps(hits, ensure_ascii=False, separators=(",", ":"))
-    s2 = ""
-    if keys:
-        sec = mkb.get(db, id_map[keys[0]])
-        s2 = sec["body"] if sec else ""
-    kind = _sqlite_explain_kind(db, query)
-    return StageOut(keys=keys, stage1_text=s1, stage2_text=s2, extra={"scan": kind})
-
-
 def _sqlite_api_aggregate(corpus_dir: str, db: str) -> StageOut:
     con = sqlite3.connect(f"file:{os.path.abspath(db)}?mode=ro", uri=True)
     try:
@@ -295,41 +288,6 @@ def _sqlite_api_aggregate(corpus_dir: str, db: str) -> StageOut:
         con.close()
     text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
     return StageOut(aggregate_rows=rows, stage1_text=text, stage2_text="")
-
-
-def _sqlite_cli_search(corpus_dir: str, db: str, query: str) -> StageOut:
-    proc = subprocess.run(
-        [
-            PY,
-            MKB_SCRIPT,
-            "search",
-            db,
-            *query.split(),
-            "--limit",
-            str(SEARCH_LIMIT),
-            "--sort",
-            "date",
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    hits = json.loads(proc.stdout)
-    keys = _keys_from_hits(hits)
-    s1 = proc.stdout.strip()
-    s2 = ""
-    if keys:
-        first_id = next(h["id"] for h in hits if (h["path"], h["start_line"], h["end_line"]) == keys[0])
-        proc2 = subprocess.run(
-            [PY, MKB_SCRIPT, "get", db, str(first_id), "--json"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        s2 = json.loads(proc2.stdout).get("body", "")
-    kind = _sqlite_explain_kind(db, query)
-    return StageOut(keys=keys, stage1_text=s1, stage2_text=s2, extra={"scan": kind})
 
 
 def _sqlite_cli_aggregate(corpus_dir: str, db: str) -> StageOut:
@@ -383,23 +341,6 @@ def _md_scan_cli_stage2(corpus_dir: str, out: StageOut) -> tuple[str, float]:
     return proc.stdout, (time.perf_counter() - t0) * 1000
 
 
-def _md_scan_proc_search(corpus_dir: str, _db: str, query: str) -> StageOut:
-    out, _ = _md_scan_cli_stage1(corpus_dir, query)
-    s2, _ = _md_scan_cli_stage2(corpus_dir, out)
-    out.stage2_text = s2
-    return out
-
-
-def _md_scan_api_search(corpus_dir: str, _db: str, query: str) -> StageOut:
-    hits = md_scan.search_sections(corpus_dir, query)
-    keys = [h[0] for h in hits]
-    return StageOut(
-        keys=keys,
-        stage1_text=md_scan.stage1_payload(hits),
-        stage2_text=md_scan.first_hit_body(hits),
-    )
-
-
 def _md_scan_aggregate(corpus_dir: str, _db: str) -> StageOut:
     rows = md_scan.monthly_section_counts(corpus_dir)
     text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
@@ -418,28 +359,25 @@ def _md_scan_proc_aggregate(corpus_dir: str, db: str) -> StageOut:
     return StageOut(aggregate_rows=rows, stage1_text=proc.stdout.strip(), stage2_text="")
 
 
-def _grep_search(corpus_dir: str, db: str, query: str) -> StageOut:
-    return _grep_rg_search(corpus_dir, query, use_rg=False)
-
-
-def _rg_search(corpus_dir: str, db: str, query: str) -> StageOut:
-    return _grep_rg_search(corpus_dir, query, use_rg=True)
+def _backend_run_search_unused(*_args: Any, **_kwargs: Any) -> StageOut:
+    raise RuntimeError("run_search is not used; timing uses _timed_stages dispatch")
 
 
 def _build_backends(include_rg: bool) -> list[Backend]:
+    unused = _backend_run_search_unused
     backends = [
-        Backend("A", "sqlite_cli", "SQLite (CLI)", _sqlite_cli_search, _sqlite_cli_aggregate),
-        Backend("B", "sqlite_api", "SQLite (API)", _sqlite_api_search, _sqlite_api_aggregate),
-        Backend("A", "md_scan_cli", "Markdown scan (CLI)", _md_scan_proc_search, _md_scan_proc_aggregate),
-        Backend("B", "md_scan_api", "Markdown scan (API)", _md_scan_api_search, _md_scan_aggregate),
-        Backend("A", "grep", "grep -ri (subprocess)", _grep_search, None),
-        Backend("B", "grep", "grep -ri (subprocess)", _grep_search, None),
+        Backend("A", "sqlite_cli", "SQLite (CLI)", unused, _sqlite_cli_aggregate),
+        Backend("B", "sqlite_api", "SQLite (API)", unused, _sqlite_api_aggregate),
+        Backend("A", "md_scan_cli", "Markdown scan (CLI)", unused, _md_scan_proc_aggregate),
+        Backend("B", "md_scan_api", "Markdown scan (API)", unused, _md_scan_aggregate),
+        Backend("A", "grep", "grep -ri (subprocess)", unused, None),
+        Backend("B", "grep", "grep -ri (subprocess)", unused, None),
     ]
     if include_rg:
         backends.extend(
             [
-                Backend("A", "rg", "ripgrep (subprocess)", _rg_search, None),
-                Backend("B", "rg", "ripgrep (subprocess)", _rg_search, None),
+                Backend("A", "rg", "ripgrep (subprocess)", unused, None),
+                Backend("B", "rg", "ripgrep (subprocess)", unused, None),
             ]
         )
     return backends
@@ -536,7 +474,9 @@ def _iterations_for_scale(n_files: int) -> int:
     return 5 if n_files >= 5800 else 15
 
 
-def _sqlite_cli_stage1(db: str, query: str) -> tuple[StageOut, float]:
+def _sqlite_cli_stage1(
+    db: str, query: str, *, scan_kind: str | None = None
+) -> tuple[StageOut, float]:
     t0 = time.perf_counter()
     proc = subprocess.run(
         [
@@ -558,7 +498,7 @@ def _sqlite_cli_stage1(db: str, query: str) -> tuple[StageOut, float]:
     ms = (time.perf_counter() - t0) * 1000
     hits = json.loads(proc.stdout)
     keys = sorted(_keys_from_hits(hits))
-    kind = _sqlite_explain_kind(db, query)
+    kind = scan_kind if scan_kind is not None else _sqlite_explain_kind(db, query)
     out = StageOut(
         keys=keys,
         stage1_text=proc.stdout.strip(),
@@ -587,13 +527,15 @@ def _sqlite_cli_stage2(db: str, out: StageOut) -> tuple[str, float]:
     return body, (time.perf_counter() - t0) * 1000
 
 
-def _sqlite_api_stage1(db: str, query: str) -> tuple[StageOut, float]:
+def _sqlite_api_stage1(
+    db: str, query: str, *, scan_kind: str | None = None
+) -> tuple[StageOut, float]:
     t0 = time.perf_counter()
     hits = mkb.search(db, query, limit=SEARCH_LIMIT, sort="date")
     ms = (time.perf_counter() - t0) * 1000
     keys = sorted(_keys_from_hits(hits))
     id_map = {(h["path"], h["start_line"], h["end_line"]): h["id"] for h in hits}
-    kind = _sqlite_explain_kind(db, query)
+    kind = scan_kind if scan_kind is not None else _sqlite_explain_kind(db, query)
     out = StageOut(
         keys=keys,
         stage1_text=json.dumps(hits, ensure_ascii=False, separators=(",", ":")),
@@ -656,6 +598,7 @@ def _timed_stages(
     query: str,
     *,
     is_agg: bool,
+    sqlite_scan_kind: str | None = None,
 ) -> tuple[float, float, StageOut]:
     if is_agg:
         if be.run_aggregate is None:
@@ -664,12 +607,16 @@ def _timed_stages(
         return ms, 0.0, out
 
     if be.method_id == "sqlite_cli":
-        out, ms1 = _sqlite_cli_stage1(db_path, query)
+        out, ms1 = _sqlite_cli_stage1(
+            db_path, query, scan_kind=sqlite_scan_kind
+        )
         s2, ms2 = _sqlite_cli_stage2(db_path, out)
         out.stage2_text = s2
         return ms1, ms2, out
     if be.method_id == "sqlite_api":
-        out, ms1 = _sqlite_api_stage1(db_path, query)
+        out, ms1 = _sqlite_api_stage1(
+            db_path, query, scan_kind=sqlite_scan_kind
+        )
         s2, ms2 = _sqlite_api_stage2(db_path, out)
         out.stage2_text = s2
         return ms1, ms2, out
@@ -716,6 +663,8 @@ def benchmark_scale(
     seed: int,
     backends: list[Backend],
     skip_measure: bool = False,
+    iterations: int | None = None,
+    warmup: int | None = None,
 ) -> dict[str, Any]:
     scale_tag = f"scale-{n_files}"
     corpus_dir = str(CORPUS_BASE / scale_tag)
@@ -749,7 +698,12 @@ def benchmark_scale(
             "measurements": measurements,
         }
 
-    n_iter = _iterations_for_scale(n_files)
+    n_iter = (
+        iterations
+        if iterations is not None
+        else _iterations_for_scale(n_files)
+    )
+    n_warmup = 3 if warmup is None else warmup
     for q in queries:
         is_agg = q.kind == "aggregate"
         qrec: dict[str, Any] = {"label": q.label, "kind": q.kind, "backends": {}}
@@ -769,22 +723,48 @@ def benchmark_scale(
             for b in backends
             if not is_agg or b.run_aggregate is not None
         ]
+        sqlite_scan_by_be: dict[str, str] = {}
+        if not is_agg:
+            for be in active:
+                if be.method_id.startswith("sqlite"):
+                    bkey = f"{be.track}:{be.method_id}"
+                    sqlite_scan_by_be[bkey] = _sqlite_explain_kind(db_path, q.query)
+
         for be in active:
             bkey = f"{be.track}:{be.method_id}"
+            scan_kind = sqlite_scan_by_be.get(bkey)
             s1, s2, out = _timed_stages(
-                be, corpus_dir, db_path, q.query, is_agg=is_agg
+                be,
+                corpus_dir,
+                db_path,
+                q.query,
+                is_agg=is_agg,
+                sqlite_scan_kind=scan_kind,
             )
             per_be[bkey]["first_s1"] = s1
             per_be[bkey]["first_s2"] = s2
             per_be[bkey]["last_out"] = out
-            for _ in range(3):
-                _timed_stages(be, corpus_dir, db_path, q.query, is_agg=is_agg)
+            for _ in range(n_warmup):
+                _timed_stages(
+                    be,
+                    corpus_dir,
+                    db_path,
+                    q.query,
+                    is_agg=is_agg,
+                    sqlite_scan_kind=scan_kind,
+                )
 
         for _ in range(n_iter):
             for be in active:
                 bkey = f"{be.track}:{be.method_id}"
+                scan_kind = sqlite_scan_by_be.get(bkey)
                 s1, s2, out = _timed_stages(
-                    be, corpus_dir, db_path, q.query, is_agg=is_agg
+                    be,
+                    corpus_dir,
+                    db_path,
+                    q.query,
+                    is_agg=is_agg,
+                    sqlite_scan_kind=scan_kind,
                 )
                 per_be[bkey]["s1"].append(s1)
                 if s2:
@@ -823,8 +803,8 @@ def benchmark_scale(
                 "extra": {k: v for k, v in out.extra.items() if not k.startswith("_")},
             }
             if not is_agg and be.method_id.startswith("sqlite"):
-                rec["scan"] = out.extra.get("scan") or _sqlite_explain_kind(
-                    db_path, q.query
+                rec["scan"] = out.extra.get("scan") or sqlite_scan_by_be.get(
+                    bkey, ""
                 )
             sqlite_ref = sqlite_med_by_track.get(be.track)
             if (
@@ -860,6 +840,72 @@ def benchmark_scale(
         "gate_errors": [],
         "measurements": measurements,
     }
+
+
+def _parse_results_scale_sections(md_text: str) -> dict[int, str]:
+    matches = list(_SCALE_SECTION_HEADING_RE.finditer(md_text))
+    sections: dict[int, str] = {}
+    for i, m in enumerate(matches):
+        scale = int(m.group(1))
+        start = m.start()
+        if i + 1 < len(matches):
+            end = matches[i + 1].start()
+        else:
+            scope_idx = md_text.find(_SCOPE_HEADING, start)
+            end = scope_idx if scope_idx >= 0 else len(md_text)
+        sections[scale] = md_text[start:end].rstrip("\n")
+    return sections
+
+
+def _join_scale_section_bodies(sections: dict[int, str]) -> str:
+    """Join parsed scale sections with the same spacing as _format_results_md."""
+    scales = sorted(sections)
+    if not scales:
+        return ""
+    parts = [sections[s] for s in scales]
+    return "\n\n".join(parts) + "\n"
+
+
+def _insert_preservation_header_line(fresh: str, preserved_scales: list[int]) -> str:
+    if not preserved_scales:
+        return fresh
+    nums = ", ".join(str(s) for s in preserved_scales)
+    line = f"- Preserved scale sections from earlier runs: {nums}\n"
+    head = _PRESERVATION_HEADER_RE.sub("", fresh)
+    anchor = "\n\n## Reproduce\n"
+    if anchor in head:
+        return head.replace(anchor, "\n" + line + "\n## Reproduce\n", 1)
+    marker = "\n## Reproduce\n"
+    if marker in head:
+        return head.replace(marker, "\n" + line + marker, 1)
+    return head
+
+
+def merge_preserved_scale_sections(
+    fresh_md: str, existing_md: str, run_scales: set[int]
+) -> str:
+    fresh_sections = _parse_results_scale_sections(fresh_md)
+    old_sections = _parse_results_scale_sections(existing_md)
+    preserved_scales = [s for s in sorted(old_sections) if s not in run_scales]
+    if not preserved_scales:
+        return fresh_md
+
+    merged: dict[int, str] = dict(fresh_sections)
+    for scale in preserved_scales:
+        merged[scale] = old_sections[scale]
+
+    scope_idx = fresh_md.find(_SCOPE_HEADING)
+    if scope_idx < 0:
+        return fresh_md
+    scale_matches = list(_SCALE_SECTION_HEADING_RE.finditer(fresh_md))
+    if not scale_matches:
+        return fresh_md
+
+    head = fresh_md[: scale_matches[0].start()]
+    scope = fresh_md[scope_idx:]
+    head = _insert_preservation_header_line(head, preserved_scales)
+    body = _join_scale_section_bodies(merged)
+    return head + body + scope
 
 
 def _format_results_md(
@@ -1004,6 +1050,10 @@ def main(argv: list[str] | None = None) -> None:
         json.dump(raw_payload, f, ensure_ascii=False, indent=2)
 
     md = _format_results_md(scale_results, meta)
+    if RESULTS_PATH.is_file():
+        md = merge_preserved_scale_sections(
+            md, RESULTS_PATH.read_text(encoding="utf-8"), set(scales)
+        )
     RESULTS_PATH.write_text(md, encoding="utf-8")
     print(f"Wrote {RESULTS_PATH}")
     print(f"Raw JSON: {raw_path}")
