@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -30,6 +33,23 @@ from benchmarks.run_benchmark import (  # noqa: E402
 )
 
 REPO_CORPUS = REPO / "benchmarks" / "corpus"
+
+_SCALE_OR_SCOPE_HEADING_RE = re.compile(r"^## (?:Scale \d+ files|Scope)\n", re.MULTILINE)
+_FROZEN_BENCHMARK_TIME = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _assert_scale_and_scope_headings_have_blank_line_before(md: str) -> None:
+    for m in _SCALE_OR_SCOPE_HEADING_RE.finditer(md):
+        pos = m.start()
+        if pos < 2:
+            raise AssertionError(f"heading too early in document: {m.group(0)!r}")
+        if md[pos - 2 : pos] != "\n\n":
+            snippet = md[max(0, pos - 3) : pos + 20]
+            raise AssertionError(
+                f"expected exactly two newlines before {m.group(0)!r}, near {snippet!r}"
+            )
+        if pos >= 3 and md[pos - 3] == "\n":
+            raise AssertionError(f"extra newline before {m.group(0)!r} at offset {pos}")
 
 
 def _repo_corpus_entry_names() -> frozenset[str]:
@@ -225,11 +245,8 @@ class BenchmarkTests(unittest.TestCase):
         if scan_med > cli_med:
             self.assertEqual(be, _breakeven(meas["build_ms"], cli_med, scan_med))
 
-    def _run_fake_benchmark_write_results(self, tmp_results: Path, scale: int) -> None:
-        corpus_base = Path(self.tmp) / "bench_corpus"
-        corpus_base.mkdir(parents=True, exist_ok=True)
-        results_dir = Path(self.tmp) / "bench_results"
-        fake_sr = {
+    def _fake_scale_result(self, scale: int) -> dict:
+        return {
             "scale": scale,
             "manifest": {
                 "files": scale,
@@ -246,14 +263,52 @@ class BenchmarkTests(unittest.TestCase):
                 "queries": {},
             },
         }
-        with mock.patch("benchmarks.run_benchmark.RESULTS_PATH", tmp_results):
-            with mock.patch("benchmarks.run_benchmark.RESULTS_DIR", results_dir):
-                with mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base):
-                    with mock.patch(
-                        "benchmarks.run_benchmark.benchmark_scale",
-                        return_value=fake_sr,
-                    ):
-                        main(["--scales", str(scale)])
+
+    def _run_fake_benchmark_write_results(
+        self,
+        tmp_results: Path,
+        scales: int | list[int],
+        *,
+        freeze_generated_time: bool = False,
+    ) -> None:
+        if isinstance(scales, int):
+            scale_list = [scales]
+        else:
+            scale_list = list(scales)
+        corpus_base = Path(self.tmp) / "bench_corpus"
+        corpus_base.mkdir(parents=True, exist_ok=True)
+        results_dir = Path(self.tmp) / "bench_results"
+
+        def fake_benchmark_scale(n: int, **_kwargs):
+            return self._fake_scale_result(n)
+
+        patches = [
+            mock.patch("benchmarks.run_benchmark.RESULTS_PATH", tmp_results),
+            mock.patch("benchmarks.run_benchmark.RESULTS_DIR", results_dir),
+            mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base),
+            mock.patch(
+                "benchmarks.run_benchmark.benchmark_scale",
+                side_effect=fake_benchmark_scale,
+            ),
+        ]
+        if freeze_generated_time:
+            frozen = _FROZEN_BENCHMARK_TIME
+
+            class _FrozenDateTime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    if tz is not None:
+                        return frozen.astimezone(tz)
+                    return frozen.replace(tzinfo=None)
+
+            patches.append(
+                mock.patch("benchmarks.run_benchmark.datetime", _FrozenDateTime)
+            )
+
+        with ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            main(["--scales", ",".join(str(s) for s in scale_list)])
 
     def test_results_md_preserves_unrun_scale_sections(self):
         if not RESULTS_PATH.is_file():
@@ -265,7 +320,9 @@ class BenchmarkTests(unittest.TestCase):
         preserved_scales = [s for s in (8, 58, 580, 5800) if s in sections_before]
         tmp_results = Path(self.tmp) / "RESULTS.md"
         tmp_results.write_text(existing, encoding="utf-8")
-        self._run_fake_benchmark_write_results(tmp_results, 8)
+        self._run_fake_benchmark_write_results(
+            tmp_results, 8, freeze_generated_time=True
+        )
         out = tmp_results.read_text(encoding="utf-8")
         sections_after = _parse_results_scale_sections(out)
         for scale in preserved_scales:
@@ -287,9 +344,57 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(heading_positions, sorted(heading_positions))
         scope_pos = out.find("## Scope\n")
         self.assertGreater(scope_pos, heading_positions[-1])
-        self._run_fake_benchmark_write_results(tmp_results, 8)
+        _assert_scale_and_scope_headings_have_blank_line_before(out)
+        self._run_fake_benchmark_write_results(
+            tmp_results, 8, freeze_generated_time=True
+        )
         out_repeat = tmp_results.read_text(encoding="utf-8")
         self.assertEqual(out, out_repeat)
+
+    def test_results_md_merge_section_heading_spacing(self):
+        if not RESULTS_PATH.is_file():
+            self.skipTest("RESULTS.md missing")
+        existing = RESULTS_PATH.read_text(encoding="utf-8")
+        sections_before = _parse_results_scale_sections(existing)
+        if not {58, 580, 5800}.issubset(sections_before):
+            self.skipTest("need Scale 58/580/5800 sections in RESULTS.md")
+        cases: list[int | list[int]] = [
+            58,
+            [58, 580],
+            8,
+            10000,
+            5800,
+        ]
+        for fresh_scales in cases:
+            with self.subTest(fresh_scales=fresh_scales):
+                tmp_results = Path(self.tmp) / f"RESULTS-{fresh_scales}.md"
+                tmp_results.write_text(existing, encoding="utf-8")
+                self._run_fake_benchmark_write_results(
+                    tmp_results,
+                    fresh_scales,
+                    freeze_generated_time=True,
+                )
+                out = tmp_results.read_text(encoding="utf-8")
+                _assert_scale_and_scope_headings_have_blank_line_before(out)
+                if isinstance(fresh_scales, int):
+                    run_set = {fresh_scales}
+                else:
+                    run_set = set(fresh_scales)
+                for scale, body in sections_before.items():
+                    if scale in run_set:
+                        continue
+                    self.assertEqual(
+                        _parse_results_scale_sections(out)[scale],
+                        body,
+                        msg=f"preserved scale {scale}",
+                    )
+                self._run_fake_benchmark_write_results(
+                    tmp_results,
+                    fresh_scales,
+                    freeze_generated_time=True,
+                )
+                out_again = tmp_results.read_text(encoding="utf-8")
+                self.assertEqual(out, out_again)
 
     def test_results_md_partial_rerun_orders_scales_ascending(self):
         if not RESULTS_PATH.is_file():
