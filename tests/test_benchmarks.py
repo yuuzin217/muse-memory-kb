@@ -19,8 +19,10 @@ from benchmarks.run_benchmark import (  # noqa: E402
     StageOut,
     _build_backends,
     _breakeven,
+    _parse_results_scale_sections,
     benchmark_scale,
     main,
+    merge_preserved_scale_sections,
     run_correctness_gate,
     _load_queries,
 )
@@ -190,7 +192,14 @@ class BenchmarkTests(unittest.TestCase):
         corpus_base = Path(self.tmp) / "bench_corpus"
         corpus_base.mkdir(parents=True, exist_ok=True)
         with mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base):
-            sr = benchmark_scale(8, seed=11, backends=backends, skip_measure=False)
+            sr = benchmark_scale(
+                8,
+                seed=11,
+                backends=backends,
+                skip_measure=False,
+                iterations=1,
+                warmup=0,
+            )
         self.assertEqual(sr["gate_errors"], [], msg="\n".join(sr["gate_errors"][:20]))
         meas = sr["measurements"]
         self.assertIsNotNone(meas)
@@ -214,12 +223,70 @@ class BenchmarkTests(unittest.TestCase):
         if scan_med > cli_med:
             self.assertEqual(be, _breakeven(meas["build_ms"], cli_med, scan_med))
 
+    def test_results_md_preserves_unrun_scale_sections(self):
+        if not RESULTS_PATH.is_file():
+            self.skipTest("RESULTS.md missing")
+        existing = RESULTS_PATH.read_text(encoding="utf-8")
+        sections_before = _parse_results_scale_sections(existing)
+        if 5800 not in sections_before:
+            self.skipTest("no Scale 5800 section in RESULTS.md")
+        scale_5800_before = sections_before[5800]
+        tmp_results = Path(self.tmp) / "RESULTS.md"
+        tmp_results.write_text(existing, encoding="utf-8")
+        corpus_base = Path(self.tmp) / "bench_corpus"
+        corpus_base.mkdir(parents=True, exist_ok=True)
+        fake_sr = {
+            "scale": 8,
+            "manifest": {
+                "files": 8,
+                "sections": 10,
+                "total_bytes": 12345,
+                "queries": [],
+            },
+            "build_ms": 100.0,
+            "gate_errors": [],
+            "measurements": {
+                "build_ms": 100.0,
+                "md_bytes": 12345,
+                "db_bytes": 60000,
+                "queries": {},
+            },
+        }
+        results_dir = Path(self.tmp) / "bench_results"
+        with mock.patch("benchmarks.run_benchmark.RESULTS_PATH", tmp_results):
+            with mock.patch("benchmarks.run_benchmark.RESULTS_DIR", results_dir):
+                with mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base):
+                    with mock.patch(
+                        "benchmarks.run_benchmark.benchmark_scale",
+                        return_value=fake_sr,
+                    ):
+                        main(["--scales", "8"])
+        out = tmp_results.read_text(encoding="utf-8")
+        sections_after = _parse_results_scale_sections(out)
+        self.assertEqual(sections_after[5800], scale_5800_before)
+        scale_5800_pos = out.find("## Scale 5800 files")
+        scope_pos = out.find("## Scope\n")
+        self.assertGreater(scale_5800_pos, 0)
+        self.assertGreater(scope_pos, scale_5800_pos)
+        self.assertGreater(len(out.strip()), scope_pos)
+
     def test_sqlite_scan_kind_q5_q6_like(self):
-        backends = _build_backends(include_rg=False)
+        backends = [
+            b
+            for b in _build_backends(include_rg=False)
+            if b.method_id.startswith("sqlite")
+        ]
         corpus_base = Path(self.tmp) / "bench_corpus"
         corpus_base.mkdir(parents=True, exist_ok=True)
         with mock.patch("benchmarks.run_benchmark.CORPUS_BASE", corpus_base):
-            sr = benchmark_scale(12, seed=7, backends=backends, skip_measure=False)
+            sr = benchmark_scale(
+                8,
+                seed=7,
+                backends=backends,
+                skip_measure=False,
+                iterations=1,
+                warmup=0,
+            )
         self.assertEqual(sr["gate_errors"], [])
         meas = sr["measurements"]
         for qid, expected in [

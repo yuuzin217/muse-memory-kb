@@ -26,13 +26,6 @@ def _query_terms(query: str) -> list[str]:
     return [t for t in query.split() if t]
 
 
-def _needs_like_fallback(query: str) -> bool:
-    terms = _query_terms(query)
-    if not terms:
-        return True
-    return any(len(t) <= 2 for t in terms)
-
-
 def _substr_match(haystack: str, needle: str) -> bool:
     """Substring match: ASCII letters case-insensitive, else exact."""
     if not needle:
@@ -177,11 +170,6 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("query", nargs="?", default="")
     parser.add_argument("--monthly", action="store_true", help="Month-wise section counts")
     parser.add_argument(
-        "--first-body",
-        action="store_true",
-        help="Print UTF-8 body of first hit in key order (full corpus scan; legacy)",
-    )
-    parser.add_argument(
         "--section-body",
         nargs=3,
         metavar=("PATH", "START", "END"),
@@ -206,9 +194,6 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     hits = search_sections(args.corpus_dir, args.query)
-    if args.first_body:
-        sys.stdout.write(first_hit_body(hits))
-        return
     if args.json:
         print(stage1_payload(hits))
     else:
