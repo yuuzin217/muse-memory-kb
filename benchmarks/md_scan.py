@@ -16,7 +16,7 @@ _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-import muse_memory_kb as mkb  # noqa: E402
+import md_kb as mkb  # noqa: E402
 
 DATE_FILE = re.compile(r"^\d{4}-\d{2}-\d{2}\.md$")
 SectionKey = tuple[str, int, int]
@@ -57,7 +57,7 @@ def section_matches(title: str, body: str, query: str) -> bool:
     return True
 
 
-def _collect_muse_files(folder: str) -> list[str]:
+def _collect_daily_files(folder: str) -> list[str]:
     paths: list[str] = []
     for name in sorted(os.listdir(folder)):
         if not DATE_FILE.match(name):
@@ -94,7 +94,7 @@ def iter_sections_in_file(corpus_dir: str, rel_path: str) -> list[dict[str, Any]
 
 def iter_sections(corpus_dir: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for p in _collect_muse_files(corpus_dir):
+    for p in _collect_daily_files(corpus_dir):
         out.extend(iter_sections_in_file(corpus_dir, os.path.basename(p)))
     return out
 
@@ -165,7 +165,7 @@ def output_metrics(text: str) -> dict[str, int]:
 
 def main(argv: list[str] | None = None) -> None:
     argv = argv if argv is not None else sys.argv[1:]
-    parser = argparse.ArgumentParser(description="Scan muse corpus Markdown.")
+    parser = argparse.ArgumentParser(description="Scan daily-log corpus Markdown.")
     parser.add_argument("corpus_dir")
     parser.add_argument("query", nargs="?", default="")
     parser.add_argument("--monthly", action="store_true", help="Month-wise section counts")

@@ -1,12 +1,12 @@
-# muse-memory-kb
+# md-kb
 
-**非公式の個人ツール**です。Meta や Muse 公式製品との関係はありません。公式ロゴは使わないでください。
+Markdown を SQLite（FTS5 trigram）へ索引化する軽量な個人ツールです。
 
 **正本は Markdown**、DB は **派生インデックス**です。**search（抜粋）→ get（本文）** の二段階で、エージェントのトークン消費を抑えます。
 
 - 単一モジュール・**依存ゼロ**（Python 標準ライブラリのみ）
 - **FTS5 trigram** による日本語の部分一致（2文字以下は `LIKE`）
-- **`muse`**: 日次ログ（`YYYY-MM-DD.md`、`##` 節）
+- **`daily`**: 日次ログ（`YYYY-MM-DD.md`、`##` 節）
 - **`generic`**: 任意の `.md` ツリー（簡易 YAML frontmatter 対応）
 
 同梱: [`docs/skill/SKILL.md`](docs/skill/SKILL.md)（スキル）、[`docs/agents-rule.md`](docs/agents-rule.md)（`AGENTS.md` 用ルール例）
@@ -25,39 +25,39 @@ English: [`README.md`](README.md)
 
 ```bash
 # pip（git から）
-pip install "git+https://github.com/yuuzin217/muse-memory-kb"
+pip install "git+https://github.com/yuuzin217/md-kb"
 
 # またはモジュールを直接実行
-python3 muse_memory_kb.py --help
+python3 md_kb.py --help
 ```
 
-コマンド名: **`muse-memory-kb`**
+コマンド名: **`md-kb`**
 
 ## 使い方（概要）
 
-### muse プロファイル
+### daily プロファイル
 
 ```bash
-muse-memory-kb build ./examples/muse /tmp/muse.db --profile muse
-muse-memory-kb stats /tmp/muse.db
-muse-memory-kb search /tmp/muse.db "トリグラム" --limit 5
-muse-memory-kb get /tmp/muse.db 5
-muse-memory-kb search /tmp/muse.db "サンプル" --sort date   # rank（デフォルト）か date
+md-kb build ./examples/daily /tmp/daily.db --profile daily
+md-kb stats /tmp/daily.db
+md-kb search /tmp/daily.db "トリグラム" --limit 5
+md-kb get /tmp/daily.db 5
+md-kb search /tmp/daily.db "サンプル" --sort date   # rank（デフォルト）か date
 ```
 
 ### generic プロファイル
 
 ```bash
-muse-memory-kb build ./examples/generic /tmp/generic.db --profile generic
-muse-memory-kb sql /tmp/generic.db "SELECT path, title FROM docs"
-muse-memory-kb search /tmp/generic.db "Overview frontmatter"   # フレーズの AND（デフォルト）
-muse-memory-kb search /tmp/generic.db "Overview OR workflow" --raw
+md-kb build ./examples/generic /tmp/generic.db --profile generic
+md-kb sql /tmp/generic.db "SELECT path, title FROM docs"
+md-kb search /tmp/generic.db "Overview frontmatter"   # フレーズの AND（デフォルト）
+md-kb search /tmp/generic.db "Overview OR workflow" --raw
 ```
 
 `-` で始まる検索語は **フラグと誤認しないよう `--` の後**に置きます:
 
 ```bash
-muse-memory-kb search /tmp/muse.db -- -TODO fixme
+md-kb search /tmp/daily.db -- -TODO fixme
 ```
 
 ### JSON
@@ -65,8 +65,8 @@ muse-memory-kb search /tmp/muse.db -- -TODO fixme
 全サブコマンドで `--json`（成功時は stdout のみ、エラーは stderr に `{"error": "..."}`）。
 
 ```bash
-muse-memory-kb stats /tmp/muse.db --json
-muse-memory-kb search /tmp/muse.db "demo" --json
+md-kb stats /tmp/daily.db --json
+md-kb search /tmp/daily.db "demo" --json
 ```
 
 ## ライブラリ API
@@ -74,12 +74,12 @@ muse-memory-kb search /tmp/muse.db "demo" --json
 `build` / `search` / `get` / `stats` を import して利用できます（`sql` は CLI のみ）。
 
 ```python
-import muse_memory_kb as kb
+import md_kb as kb
 
-kb.build("examples/muse", "muse.db", profile="muse")
-kb.search("muse.db", "サンプル", limit=10, raw=False, sort="rank")
-kb.get("muse.db", section_id=5)
-kb.stats("muse.db")
+kb.build("examples/daily", "daily.db", profile="daily")
+kb.search("daily.db", "サンプル", limit=10, raw=False, sort="rank")
+kb.get("daily.db", section_id=5)
+kb.stats("daily.db")
 ```
 
 ## スキーマ

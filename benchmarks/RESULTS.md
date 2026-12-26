@@ -1,4 +1,4 @@
-# muse-memory-kb benchmarks
+# md-kb benchmarks
 - Generated: 2026-12-22T11:02:31+09:00
 - Git commit: `84deecf37b2ebd0d2be9b51b25b098cec11fe4ef`
 - Python: 3.14.2 (main, Dec  9 2025, 19:03:28) [Clang 21.1.4 ]
@@ -233,4 +233,4 @@ python3 benchmarks/run_benchmark.py --scales 58,580
 
 ## Scope
 
-Synthetic corpus; not representative of production muse logs. First-run samples assume a warm page cache unless you cold-boot the host. Track A / B differ only in SQLite and Markdown invocation (CLI vs API); grep/rg Stage 1 is subprocess on both tracks (Track A Stage 2 via `md_scan --section-body`, Track B in-process). `md_scan_api` Stage 2 median near zero reuses bodies loaded in Stage 1. Break-even is stage-1 queries to repay build cost vs the same-track SQLite baseline (Track A: sqlite_cli, Track B: sqlite_api); N/A means SQLite is not faster per query.
+Synthetic corpus; not representative of production daily logs. First-run samples assume a warm page cache unless you cold-boot the host. Track A / B differ only in SQLite and Markdown invocation (CLI vs API); grep/rg Stage 1 is subprocess on both tracks (Track A Stage 2 via `md_scan --section-body`, Track B in-process). `md_scan_api` Stage 2 median near zero reuses bodies loaded in Stage 1. Break-even is stage-1 queries to repay build cost vs the same-track SQLite baseline (Track A: sqlite_cli, Track B: sqlite_api); N/A means SQLite is not faster per query.

@@ -98,10 +98,10 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(body, sec["body"])
 
     def test_correctness_gate_small_corpus(self):
-        import muse_memory_kb as mkb
+        import md_kb as mkb
 
         gen_corpus.generate_corpus(self.corpus, n_files=12, seed=7)
-        mkb.build(self.corpus, self.db, "muse")
+        mkb.build(self.corpus, self.db, "daily")
         manifest = Path(self.corpus) / "manifest.json"
         queries = _load_queries(manifest)
         backends = _build_backends(include_rg=shutil.which("rg") is not None)
@@ -109,11 +109,11 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(errors, [], msg="\n".join(errors[:20]))
 
     def test_monthly_aggregate_matches_sql(self):
-        import muse_memory_kb as mkb
+        import md_kb as mkb
         import sqlite3
 
         gen_corpus.generate_corpus(self.corpus, n_files=12, seed=3)
-        mkb.build(self.corpus, self.db, "muse")
+        mkb.build(self.corpus, self.db, "daily")
         md_rows = md_scan.monthly_section_counts(self.corpus)
         con = sqlite3.connect(self.db)
         try:
@@ -140,10 +140,10 @@ class BenchmarkTests(unittest.TestCase):
             )
 
     def test_gate_failure_does_not_rewrite_results_md(self):
-        import muse_memory_kb as mkb
+        import md_kb as mkb
 
         gen_corpus.generate_corpus(self.corpus, n_files=12, seed=7)
-        mkb.build(self.corpus, self.db, "muse")
+        mkb.build(self.corpus, self.db, "daily")
         manifest = Path(self.corpus) / "manifest.json"
         queries = _load_queries(manifest)
         backends = _build_backends(include_rg=shutil.which("rg") is not None)
@@ -164,10 +164,10 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(before, after)
 
     def test_correctness_gate_records_backend_exception(self):
-        import muse_memory_kb as mkb
+        import md_kb as mkb
 
         gen_corpus.generate_corpus(self.corpus, n_files=12, seed=7)
-        mkb.build(self.corpus, self.db, "muse")
+        mkb.build(self.corpus, self.db, "daily")
         manifest = Path(self.corpus) / "manifest.json"
         queries = _load_queries(manifest)
         backends = list(_build_backends(include_rg=False))

@@ -1,12 +1,12 @@
 [project]
-name = "muse-memory-kb"
+name = "md-kb"
 version = "0.1.0"
-description = "Markdown knowledge base index (Muse daily logs + generic Markdown folders) backed by SQLite FTS5 trigram"
+description = "Markdown knowledge base index (daily logs + generic Markdown folders) backed by SQLite FTS5 trigram"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "yuuzin217" }]
-keywords = ["markdown", "sqlite", "fts", "knowledge-base", "muse"]
+keywords = ["markdown", "sqlite", "fts", "knowledge-base", "daily-logs"]
 classifiers = [
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -15,11 +15,11 @@ classifiers = [
 ]
 
 [project.scripts]
-muse-memory-kb = "muse_memory_kb:main"
+md-kb = "md_kb:main"
 
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["muse_memory_kb"]
+py-modules = ["md_kb"]
