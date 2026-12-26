@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""muse-memory-kb: Index Markdown into SQLite (Muse daily logs or generic folders).
+"""md-kb: Index Markdown into SQLite (daily logs or generic folders).
 
-Unofficial personal tooling for Muse-style daily logs. Source of truth stays Markdown;
-the database is a derived search index (search → get two-step workflow).
+Source of truth stays Markdown; the database is a derived search index
+(search → get two-step workflow).
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ _PRAGMA_READ_WITH_ARG = frozenset(
 )
 
 
-class MuseMemoryKBError(Exception):
+class MDKBError(Exception):
     """Operational error (schema mismatch, missing FTS, invalid input, etc.)."""
 
 
@@ -114,7 +114,7 @@ def _check_fts_trigram() -> None:
         con.execute("INSERT INTO _fts_probe(rowid, t) VALUES (1, 'test')")
         con.execute("SELECT rowid FROM _fts_probe WHERE _fts_probe MATCH 'test'")
     except sqlite3.Error as e:
-        raise MuseMemoryKBError(
+        raise MDKBError(
             "SQLite FTS5 with trigram tokenizer is required but not available: "
             + str(e)
         ) from e
@@ -125,7 +125,7 @@ def _check_fts_trigram() -> None:
 def _db_uri_readonly(dbpath: str) -> str:
     path = os.path.abspath(dbpath)
     if not os.path.isfile(path):
-        raise MuseMemoryKBError(f"Database not found: {dbpath}")
+        raise MDKBError(f"Database not found: {dbpath}")
     return "file:" + quote(path, safe="/:") + "?mode=ro"
 
 
@@ -147,7 +147,7 @@ def _ensure_schema_version(con: sqlite3.Connection) -> None:
     row = con.execute("PRAGMA user_version").fetchone()
     ver = row[0] if row else 0
     if ver != SCHEMA_VERSION:
-        raise MuseMemoryKBError(
+        raise MDKBError(
             f"Database schema version is {ver}, expected {SCHEMA_VERSION}. "
             "Run build again to recreate the index."
         )
@@ -409,9 +409,9 @@ def document_title(body: str, path: str) -> str:
     return base
 
 
-def _collect_muse_files(folder: str) -> list[str]:
+def _collect_daily_files(folder: str) -> list[str]:
     if not os.path.isdir(folder):
-        raise MuseMemoryKBError(f"Source folder not found: {folder}")
+        raise MDKBError(f"Source folder not found: {folder}")
     paths: list[str] = []
     for name in sorted(os.listdir(folder)):
         if not DATE_FILE.match(name):
@@ -432,7 +432,7 @@ def _should_skip_dir(name: str) -> bool:
 
 def _collect_generic_files(folder: str) -> list[str]:
     if not os.path.isdir(folder):
-        raise MuseMemoryKBError(f"Source folder not found: {folder}")
+        raise MDKBError(f"Source folder not found: {folder}")
     paths: list[str] = []
     for root, dirs, files in os.walk(folder, topdown=True, followlinks=False):
         dirs[:] = sorted(d for d in dirs if not _should_skip_dir(d))
@@ -451,7 +451,7 @@ def _read_text_file(path: str) -> str:
         with open(path, encoding="utf-8-sig", errors="replace") as f:
             return f.read()
     except OSError as e:
-        raise MuseMemoryKBError(f"Cannot read {path}: {e}") from e
+        raise MDKBError(f"Cannot read {path}: {e}") from e
 
 
 def _init_schema(con: sqlite3.Connection) -> None:
@@ -518,15 +518,15 @@ def _build_into_connection(
     profile: str,
     files: list[str],
 ) -> dict[str, Any]:
-    if profile not in ("muse", "generic"):
-        raise MuseMemoryKBError(f"Unknown profile: {profile!r} (use muse or generic)")
+    if profile not in ("daily", "generic"):
+        raise MDKBError(f"Unknown profile: {profile!r} (use daily or generic)")
 
     _init_schema(con)
     n_files = 0
     n_secs = 0
 
     for p in files:
-        if profile == "muse":
+        if profile == "daily":
             rel_path = os.path.basename(p)
             date: str | None = rel_path[:-3]
         else:
@@ -564,18 +564,18 @@ def _atomic_replace_db(tmp_path: str, dbpath: str) -> None:
 def build(src: str, db: str, profile: str) -> dict[str, Any]:
     _check_fts_trigram()
     folder = os.path.abspath(src)
-    if profile == "muse":
-        files = _collect_muse_files(folder)
+    if profile == "daily":
+        files = _collect_daily_files(folder)
     elif profile == "generic":
         files = _collect_generic_files(folder)
     else:
-        raise MuseMemoryKBError(f"Unknown profile: {profile!r} (use muse or generic)")
+        raise MDKBError(f"Unknown profile: {profile!r} (use daily or generic)")
 
     dbpath = os.path.abspath(db)
     db_dir = os.path.dirname(dbpath) or "."
     os.makedirs(db_dir, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(
-        prefix=".muse-memory-kb.tmp.", suffix=".db", dir=db_dir
+        prefix=".md-kb.tmp.", suffix=".db", dir=db_dir
     )
     os.close(fd)
     try:
@@ -628,13 +628,13 @@ def search(
     sort: str = "rank",
 ) -> list[dict[str, Any]]:
     if limit <= 0:
-        raise MuseMemoryKBError(f"limit must be a positive integer, got {limit}")
+        raise MDKBError(f"limit must be a positive integer, got {limit}")
     if limit > _SQLITE_INT_MAX:
-        raise MuseMemoryKBError(
+        raise MDKBError(
             f"limit exceeds SQLite INTEGER maximum ({_SQLITE_INT_MAX}): {limit}"
         )
     if sort not in ("rank", "date"):
-        raise MuseMemoryKBError(f"Invalid sort: {sort!r} (use rank or date)")
+        raise MDKBError(f"Invalid sort: {sort!r} (use rank or date)")
     con = connect_readonly(db)
     try:
         try:
@@ -658,7 +658,7 @@ def search(
             rows = con.execute(sql, (match, limit)).fetchall()
             return [_row_to_hit(r) for r in rows]
         except sqlite3.Error as e:
-            raise MuseMemoryKBError(f"SQLite error: {e}") from e
+            raise MDKBError(f"SQLite error: {e}") from e
     finally:
         con.close()
 
@@ -733,7 +733,7 @@ _SQLITE_INT_MIN = -9223372036854775808
 
 def _validate_section_id(section_id: int) -> None:
     if section_id < _SQLITE_INT_MIN or section_id > _SQLITE_INT_MAX:
-        raise MuseMemoryKBError(
+        raise MDKBError(
             f"section_id out of range for SQLite INTEGER: {section_id}"
         )
 
@@ -813,7 +813,7 @@ def cli_sql(db: str, sql: str) -> list[tuple]:
         try:
             cur = con.execute(sql)
         except sqlite3.Error as e:
-            raise MuseMemoryKBError(f"SQLite error: {e}") from e
+            raise MDKBError(f"SQLite error: {e}") from e
         if cur.description is None:
             return []
         return [tuple(row) for row in cur.fetchall()]
@@ -821,7 +821,7 @@ def cli_sql(db: str, sql: str) -> list[tuple]:
         con.close()
 
 
-class _MuseMemoryKBArgumentParser(argparse.ArgumentParser):
+class _MDKBArgumentParser(argparse.ArgumentParser):
     def __init__(self, *args: Any, json_errors: bool = False, **kwargs: Any) -> None:
         self._json_errors = json_errors
         super().__init__(*args, **kwargs)
@@ -833,8 +833,8 @@ class _MuseMemoryKBArgumentParser(argparse.ArgumentParser):
         super().error(message)
 
 
-def _make_argument_parser(json_errors: bool) -> type[_MuseMemoryKBArgumentParser]:
-    class _Parser(_MuseMemoryKBArgumentParser):
+def _make_argument_parser(json_errors: bool) -> type[_MDKBArgumentParser]:
+    class _Parser(_MDKBArgumentParser):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             kwargs.setdefault("exit_on_error", False)
             super().__init__(*args, json_errors=json_errors, **kwargs)
@@ -853,10 +853,10 @@ def _plain_stats_files_line(out: dict[str, Any]) -> str:
     return base
 
 
-def _create_cli_parser(json_errors: bool) -> _MuseMemoryKBArgumentParser:
+def _create_cli_parser(json_errors: bool) -> _MDKBArgumentParser:
     parser_cls = _make_argument_parser(json_errors)
     parser = parser_cls(
-        prog="muse-memory-kb",
+        prog="md-kb",
         description="Index Markdown into SQLite for search → get workflows.",
     )
     parser.add_argument(
@@ -867,7 +867,7 @@ def _create_cli_parser(json_errors: bool) -> _MuseMemoryKBArgumentParser:
     p_build = sub.add_parser("build", help="Rebuild index (full rebuild only)")
     p_build.add_argument("src")
     p_build.add_argument("db")
-    p_build.add_argument("--profile", choices=("muse", "generic"), required=True)
+    p_build.add_argument("--profile", choices=("daily", "generic"), required=True)
     p_build.add_argument("--json", action="store_true")
 
     p_stats = sub.add_parser("stats", help="Show index statistics")
@@ -982,7 +982,7 @@ def main(argv: list[str] | None = None) -> None:
         _main_impl(argv, json_argv)
     except SystemExit:
         raise
-    except MuseMemoryKBError as e:
+    except MDKBError as e:
         _emit_error(str(e), json_argv)
         raise SystemExit(1) from e
     except sqlite3.Error as e:

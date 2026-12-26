@@ -12,12 +12,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-import muse_memory_kb as mkb  # noqa: E402
+import md_kb as mkb  # noqa: E402
 
-PY = os.environ.get("MUSE_MEMORY_KB_PYTHON", sys.executable)
+PY = os.environ.get("MD_KB_PYTHON", sys.executable)
 
 
-class MuseMemoryKBTests(unittest.TestCase):
+class MDKBTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.db = os.path.join(self.tmp, "test.db")
@@ -25,28 +25,28 @@ class MuseMemoryKBTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _write(self, rel: str, content: str, *, muse_root: str | None = None) -> str:
-        base = muse_root if muse_root is not None else self.tmp
+    def _write(self, rel: str, content: str, *, base_dir: str | None = None) -> str:
+        base = base_dir if base_dir is not None else self.tmp
         path = os.path.join(base, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
         return path
 
-    def test_muse_build_stats_counts(self):
-        root = os.path.join(self.tmp, "muse")
+    def test_daily_build_stats_counts(self):
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         self._write(
             "2026-01-01.md",
             "# Day one\n\n## Alpha\n\nhello 日本語テスト\n\n## Beta\n\nother\n",
-            muse_root=root,
+            base_dir=root,
         )
         self._write(
             "2026-01-02.md",
             "## Only section\n\ncontent\n",
-            muse_root=root,
+            base_dir=root,
         )
-        out = mkb.build(root, self.db, "muse")
+        out = mkb.build(root, self.db, "daily")
         self.assertEqual(out["files"], 2)
         st = mkb.stats(self.db)
         self.assertEqual(st["files"], 2)
@@ -59,17 +59,17 @@ class MuseMemoryKBTests(unittest.TestCase):
         self._write(
             "a.md",
             "---\nstatus: done\ncount: 3\n---\n\n# Doc A\n\n## One\n\nbody one\n",
-            muse_root=root,
+            base_dir=root,
         )
         self._write(
             "sub/b.md",
             "---\nstatus: open\n---\n\n## Section\n\nRedis と Python\n",
-            muse_root=root,
+            base_dir=root,
         )
         self._write(
             "fm_only.md",
             "---\ntitle: lonely\n---\n",
-            muse_root=root,
+            base_dir=root,
         )
         mkb.build(root, self.db, "generic")
         st = mkb.stats(self.db)
@@ -85,14 +85,14 @@ class MuseMemoryKBTests(unittest.TestCase):
         con.close()
 
     def test_search_japanese_partial_and_and_raw_or(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         self._write(
             "2026-03-01.md",
             "## 語彙\n\n部分一致検索のサンプル文です。\n\n## Other\n\nzzz\n",
-            muse_root=root,
+            base_dir=root,
         )
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         hits = mkb.search(self.db, "部分一致")
         self.assertTrue(any("部分" in h["snippet"] or "一致" in h["snippet"] for h in hits))
         hits_and = mkb.search(self.db, "部分一致 サンプル")
@@ -101,22 +101,22 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertGreaterEqual(len(hits_or), 2)
 
     def test_search_two_char_like(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-04-01.md", "## T\n\nAI はここ\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-04-01.md", "## T\n\nAI はここ\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         hits = mkb.search(self.db, "AI")
         self.assertGreaterEqual(len(hits), 1)
 
     def test_like_wildcard_escape(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         self._write(
             "2026-05-01.md",
             "## With pct\n\n100% done\n\n## Plain\n\nno special\n",
-            muse_root=root,
+            base_dir=root,
         )
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         con = sqlite3.connect(self.db)
         total = con.execute("SELECT COUNT(*) FROM sections").fetchone()[0]
         con.close()
@@ -126,14 +126,14 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertIn("pct", pct[0]["title"])
 
     def test_fence_no_split(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         self._write(
             "2026-06-01.md",
             "## Real\n\n```md\n## Fake heading\n```\n\n## Second\n\ntail\n",
-            muse_root=root,
+            base_dir=root,
         )
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         con = sqlite3.connect(self.db)
         titles = [r[0] for r in con.execute("SELECT title FROM sections ORDER BY id")]
         con.close()
@@ -145,7 +145,7 @@ class MuseMemoryKBTests(unittest.TestCase):
         root = os.path.join(self.tmp, "generic")
         os.makedirs(root)
         content = "---\nk: v\n---\n\n# T\n\n## Sec\n\nline\n"
-        self._write("num.md", content, muse_root=root)
+        self._write("num.md", content, base_dir=root)
         mkb.build(root, self.db, "generic")
         con = sqlite3.connect(self.db)
         start, end = con.execute(
@@ -160,7 +160,7 @@ class MuseMemoryKBTests(unittest.TestCase):
         root = os.path.join(self.tmp, "generic")
         os.makedirs(root)
         content = "---\nstatus: draft\n---\n\n# T\n\n## Sec\n\nbody text\n"
-        self._write("fm.md", content, muse_root=root)
+        self._write("fm.md", content, base_dir=root)
         mkb.build(root, self.db, "generic")
         con = sqlite3.connect(self.db)
         bodies = [r[0] for r in con.execute("SELECT body FROM sections")]
@@ -172,47 +172,47 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(mkb.search(self.db, "status"), [])
 
     def test_empty_db_stats(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         st = mkb.stats(self.db)
         self.assertEqual(st["files"], 0)
         self.assertEqual(st["sections"], 0)
         self.assertEqual(st["avg_section_chars"], 0)
 
     def test_wrong_user_version(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         con = sqlite3.connect(self.db)
         con.execute("PRAGMA user_version = 0")
         con.commit()
         con.close()
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.search(self.db, "x")
 
     def test_build_failure_keeps_existing_db(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-07-01.md", "## A\n\nok\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-07-01.md", "## A\n\nok\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         with open(self.db, "rb") as f:
             before = f.read()
         missing = os.path.join(self.tmp, "nope")
-        with self.assertRaises(mkb.MuseMemoryKBError):
-            mkb.build(missing, self.db, "muse")
+        with self.assertRaises(mkb.MDKBError):
+            mkb.build(missing, self.db, "daily")
         with open(self.db, "rb") as f:
             after = f.read()
         self.assertEqual(before, after)
 
     def test_cli_json_success_and_error(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-08-01.md", "## A\n\nfindme\n", muse_root=root)
-        script = str(REPO / "muse_memory_kb.py")
+        self._write("2026-08-01.md", "## A\n\nfindme\n", base_dir=root)
+        script = str(REPO / "md_kb.py")
         env = os.environ.copy()
         r = subprocess.run(
-            [PY, script, "build", root, self.db, "--profile", "muse", "--json"],
+            [PY, script, "build", root, self.db, "--profile", "daily", "--json"],
             capture_output=True,
             text=True,
             env=env,
@@ -247,7 +247,7 @@ class MuseMemoryKBTests(unittest.TestCase):
         env = os.environ.copy()
         env["PYTHONPATH"] = fake_dir + os.pathsep + env.get("PYTHONPATH", "")
         r = subprocess.run(
-            [PY, str(REPO / "muse_memory_kb.py"), "--version"],
+            [PY, str(REPO / "md_kb.py"), "--version"],
             capture_output=True,
             text=True,
             env=env,
@@ -262,29 +262,29 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(len(secs), 1)
         self.assertEqual(secs[0][0], "A")
 
-    def test_muse_skips_date_named_directory(self):
-        root = os.path.join(self.tmp, "muse")
+    def test_daily_skips_date_named_directory(self):
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         os.makedirs(os.path.join(root, "2026-09-01.md"))
-        self._write("2026-09-02.md", "## OK\n\nx\n", muse_root=root)
-        out = mkb.build(root, self.db, "muse")
+        self._write("2026-09-02.md", "## OK\n\nx\n", base_dir=root)
+        out = mkb.build(root, self.db, "daily")
         self.assertEqual(out["files"], 1)
 
     def test_sql_readonly_denies_vacuum_and_attach(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-01-01.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-01-01.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         target = os.path.join(self.tmp, "leak.db")
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.cli_sql(self.db, f"VACUUM INTO '{target}'")
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.cli_sql(self.db, f"ATTACH DATABASE '{target}' AS evil")
 
     def test_generic_skips_symlink_and_broken_symlink_ok(self):
         root = os.path.join(self.tmp, "generic")
         os.makedirs(root)
-        self._write("real.md", "## R\n\nreal\n", muse_root=root)
+        self._write("real.md", "## R\n\nreal\n", base_dir=root)
         link = os.path.join(root, "link.md")
         os.symlink("real.md", link)
         ext = os.path.join(self.tmp, "outside.md")
@@ -343,15 +343,15 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(meta["flag"], "true")
         self.assertIsInstance(meta["id"], str)
 
-    def test_muse_stores_frontmatter_meta(self):
-        root = os.path.join(self.tmp, "muse")
+    def test_daily_stores_frontmatter_meta(self):
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         self._write(
             "2026-10-01.md",
             "---\nmood: calm\n---\n\n# D\n\n## Sec\n\nx\n",
-            muse_root=root,
+            base_dir=root,
         )
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         con = sqlite3.connect(self.db)
         meta = con.execute(
             "SELECT meta FROM docs WHERE path='2026-10-01.md'"
@@ -360,11 +360,11 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(json.loads(meta)["mood"], "calm")
 
     def test_cli_sql_json_blob(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-11-01.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
-        script = str(REPO / "muse_memory_kb.py")
+        self._write("2026-11-01.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
+        script = str(REPO / "md_kb.py")
         env = os.environ.copy()
         r = subprocess.run(
             [
@@ -384,14 +384,14 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(data[0][0], "00000000")
 
     def test_get_huge_section_id_no_traceback(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-01.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-01.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         huge = 2**80
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.get(self.db, huge)
-        script = str(REPO / "muse_memory_kb.py")
+        script = str(REPO / "md_kb.py")
         r = subprocess.run(
             [PY, script, "get", self.db, str(huge), "--json"],
             capture_output=True,
@@ -403,13 +403,13 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertIn("error", err)
 
     def test_search_limit_nonpositive(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-02.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        self._write("2026-12-02.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
+        with self.assertRaises(mkb.MDKBError):
             mkb.search(self.db, "x", limit=0)
-        script = str(REPO / "muse_memory_kb.py")
+        script = str(REPO / "md_kb.py")
         r = subprocess.run(
             [PY, script, "search", self.db, "x", "--limit", "0", "--json"],
             capture_output=True,
@@ -420,14 +420,14 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertIn("error", err)
 
     def test_empty_heading_section_skipped(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         self._write(
             "2026-12-03.md",
             "## Real\n\nok\n\n##    \n\n\n## Tail\n\nend\n",
-            muse_root=root,
+            base_dir=root,
         )
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         con = sqlite3.connect(self.db)
         titles = [r[0] for r in con.execute("SELECT title FROM sections")]
         con.close()
@@ -440,21 +440,21 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(mkb.document_title(body, "x.md"), "Visible")
 
     def test_like_snippet_case_insensitive(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         self._write(
             "2026-12-04.md",
             "## T\n\nhello WORLD value\n",
-            muse_root=root,
+            base_dir=root,
         )
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         hits = mkb.search(self.db, "world")
         self.assertGreaterEqual(len(hits), 1)
         self.assertIn("WORLD", hits[0]["snippet"])
         self.assertNotIn("\n", hits[0]["snippet"])
 
     def test_cli_argparse_error_json(self):
-        script = str(REPO / "muse_memory_kb.py")
+        script = str(REPO / "md_kb.py")
         r = subprocess.run(
             [PY, script, "search", "--json"],
             capture_output=True,
@@ -466,15 +466,15 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertIn("error", err)
 
     def test_search_limit_overflow_library_and_cli(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-05.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-05.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         over = 9223372036854775807 + 1
-        with self.assertRaises(mkb.MuseMemoryKBError) as ctx:
+        with self.assertRaises(mkb.MDKBError) as ctx:
             mkb.search(self.db, "x", limit=over)
         self.assertIn("INTEGER", str(ctx.exception))
-        script = str(REPO / "muse_memory_kb.py")
+        script = str(REPO / "md_kb.py")
         r = subprocess.run(
             [PY, script, "search", self.db, "x", "--limit", str(over), "--json"],
             capture_output=True,
@@ -488,7 +488,7 @@ class MuseMemoryKBTests(unittest.TestCase):
             [
                 PY,
                 "-c",
-                "import sys; sys.path.insert(0, '.'); import muse_memory_kb as m; "
+                "import sys; sys.path.insert(0, '.'); import md_kb as m; "
                 "m.main(['search', 'db', 'q', '--limit', str(9223372036854775807 + 1), '--json'])",
             ],
             capture_output=True,
@@ -539,10 +539,10 @@ class MuseMemoryKBTests(unittest.TestCase):
                 self.assertEqual(n, 0, text)
                 self.assertIn("## Next", body)
                 self.assertIn("body", body)
-                root = os.path.join(self.tmp, "muse")
+                root = os.path.join(self.tmp, "daily")
                 os.makedirs(root, exist_ok=True)
-                self._write("2026-12-19.md", text, muse_root=root)
-                mkb.build(root, self.db, "muse")
+                self._write("2026-12-19.md", text, base_dir=root)
+                mkb.build(root, self.db, "daily")
                 con = sqlite3.connect(self.db)
                 titles = [r[0] for r in con.execute("SELECT title FROM sections")]
                 con.close()
@@ -583,37 +583,37 @@ class MuseMemoryKBTests(unittest.TestCase):
         meta, body, n = mkb.parse_frontmatter_and_body(text)
         self.assertEqual(meta, {})
         self.assertEqual(n, 0)
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-06.md", text, muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-06.md", text, base_dir=root)
+        mkb.build(root, self.db, "daily")
         con = sqlite3.connect(self.db)
         titles = [r[0] for r in con.execute("SELECT title FROM sections")]
         con.close()
         self.assertIn("Sec", titles)
 
     def test_search_raw_empty_returns_empty_no_sqlite_leak(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-07.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-07.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         self.assertEqual(mkb.search(self.db, "", raw=True), [])
         self.assertEqual(mkb.search(self.db, "   ", raw=True), [])
 
-    def test_search_bad_match_wrapped_muse_error(self):
-        root = os.path.join(self.tmp, "muse")
+    def test_search_bad_match_wrapped_md_kb_error(self):
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-08.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
-        with self.assertRaises(mkb.MuseMemoryKBError) as ctx:
+        self._write("2026-12-08.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
+        with self.assertRaises(mkb.MDKBError) as ctx:
             mkb.search(self.db, '"unclosed', raw=True)
         self.assertIn("SQLite", str(ctx.exception))
 
     def test_authorizer_recursive_and_pragma_read_only(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-09.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-09.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         rows = mkb.cli_sql(
             self.db,
             "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<3) "
@@ -627,9 +627,9 @@ class MuseMemoryKBTests(unittest.TestCase):
             "SELECT name FROM pragma_table_info('docs') ORDER BY cid LIMIT 1",
         )
         self.assertTrue(info)
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.cli_sql(self.db, "PRAGMA query_only = 0")
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.cli_sql(self.db, "PRAGMA user_version = 0")
 
     def test_frontmatter_list_and_inner_quote_scalar(self):
@@ -640,34 +640,34 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual(meta["quote"], '"say \\"hi\\""')
 
     def test_connect_readonly_closes_on_bad_schema(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        mkb.build(root, self.db, "muse")
+        mkb.build(root, self.db, "daily")
         con = sqlite3.connect(self.db)
         con.execute("PRAGMA user_version = 0")
         con.commit()
         con.close()
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.connect_readonly(self.db)
 
     def test_build_new_db_mode_and_bad_profile_no_dir(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
         new_db = os.path.join(self.tmp, "nested", "fresh.db")
-        mkb.build(root, new_db, "muse")
+        mkb.build(root, new_db, "daily")
         mode = os.stat(new_db).st_mode & 0o777
         self.assertEqual(mode, 0o644)
         bad_out = os.path.join(self.tmp, "should_not_exist", "x.db")
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.build(root, bad_out, "nope")
         self.assertFalse(os.path.exists(os.path.dirname(bad_out)))
 
-    def test_muse_skips_symlink(self):
-        root = os.path.join(self.tmp, "muse")
+    def test_daily_skips_symlink(self):
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-10.md", "## R\n\nreal\n", muse_root=root)
+        self._write("2026-12-10.md", "## R\n\nreal\n", base_dir=root)
         os.symlink("2026-12-10.md", os.path.join(root, "2026-12-11.md"))
-        out = mkb.build(root, self.db, "muse")
+        out = mkb.build(root, self.db, "daily")
         self.assertEqual(out["files"], 1)
 
     def test_argv_wants_json_ignores_after_double_dash(self):
@@ -677,10 +677,10 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertTrue(mkb._argv_wants_json(["search", "db", "q", "--json"]))
 
     def test_main_entrypoint_search_limit_error_json(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-11.md", "## A\n\nneedle\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-11.md", "## A\n\nneedle\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         over = 9223372036854775807 + 1
         with self.assertRaises(SystemExit) as ctx:
             mkb.main(
@@ -700,51 +700,51 @@ class MuseMemoryKBTests(unittest.TestCase):
         self.assertEqual([s[0] for s in secs2], ["A", "B"])
 
     def test_authorizer_rejects_empty_pragma_assignment(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-12.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-12.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         for sql in (
             "PRAGMA trusted_schema = ''",
             "PRAGMA query_only = ''",
             "PRAGMA user_version = ''",
         ):
             with self.subTest(sql=sql):
-                with self.assertRaises(mkb.MuseMemoryKBError):
+                with self.assertRaises(mkb.MDKBError):
                     mkb.cli_sql(self.db, sql)
 
     def test_authorizer_pragma_name_case_insensitive(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-13.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-13.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         ver = mkb.cli_sql(self.db, "PRAGMA USER_VERSION")
         self.assertEqual(ver[0][0], 1)
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.cli_sql(self.db, "PRAGMA QUERY_ONLY = 0")
 
     def test_authorizer_pragma_function_not_via_pragma_assign(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-14.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-14.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         rows = mkb.cli_sql(
             self.db,
             "SELECT name FROM pragma_table_info('docs') ORDER BY cid LIMIT 1",
         )
         self.assertTrue(rows)
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.cli_sql(self.db, "PRAGMA pragma_table_info = 1")
 
     def test_search_raw_empty_after_validation(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-15.md", "## A\n\nx\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-15.md", "## A\n\nx\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         missing = os.path.join(self.tmp, "no.db")
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.search(missing, "", raw=True)
-        with self.assertRaises(mkb.MuseMemoryKBError):
+        with self.assertRaises(mkb.MDKBError):
             mkb.search(self.db, "", raw=True, sort="nope")
         self.assertEqual(mkb.search(self.db, "", raw=True), [])
         self.assertEqual(mkb.search(self.db, "   ", raw=True), [])
@@ -757,15 +757,15 @@ class MuseMemoryKBTests(unittest.TestCase):
                 )
 
     def test_main_entrypoint_json_error_abbreviated_flag(self):
-        root = os.path.join(self.tmp, "muse")
+        root = os.path.join(self.tmp, "daily")
         os.makedirs(root)
-        self._write("2026-12-16.md", "## A\n\nneedle\n", muse_root=root)
-        mkb.build(root, self.db, "muse")
+        self._write("2026-12-16.md", "## A\n\nneedle\n", base_dir=root)
+        mkb.build(root, self.db, "daily")
         over = 9223372036854775807 + 1
         r = subprocess.run(
             [
                 PY,
-                str(REPO / "muse_memory_kb.py"),
+                str(REPO / "md_kb.py"),
                 "search",
                 self.db,
                 "needle",
@@ -876,10 +876,10 @@ class MuseMemoryKBTests(unittest.TestCase):
         self._write(
             "docs/overview.md",
             "# Overview\n\n## Section\n\nalpha beta\n",
-            muse_root=root,
+            base_dir=root,
         )
         mkb.build(root, self.db, "generic")
-        script = str(REPO / "muse_memory_kb.py")
+        script = str(REPO / "md_kb.py")
         env = os.environ.copy()
         r_stats = subprocess.run(
             [PY, script, "stats", self.db],
@@ -928,7 +928,7 @@ class MuseMemoryKBTests(unittest.TestCase):
         env = os.environ.copy()
         env["PYTHONPATH"] = fake_dir + os.pathsep + env.get("PYTHONPATH", "")
         r = subprocess.run(
-            [PY, str(REPO / "muse_memory_kb.py"), "stats", "x.db", "--json"],
+            [PY, str(REPO / "md_kb.py"), "stats", "x.db", "--json"],
             capture_output=True,
             text=True,
             env=env,

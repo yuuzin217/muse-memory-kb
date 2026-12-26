@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic muse daily-log corpus for benchmarks (deterministic, seed-controlled)."""
+"""Synthetic daily-log corpus for benchmarks (deterministic, seed-controlled)."""
 
 from __future__ import annotations
 
@@ -315,7 +315,7 @@ def corpus_content_hash(corpus_dir: str) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     argv = argv if argv is not None else sys.argv[1:]
-    p = argparse.ArgumentParser(description="Generate synthetic muse corpus.")
+    p = argparse.ArgumentParser(description="Generate synthetic daily-log corpus.")
     p.add_argument("--out", required=True, help="Output directory")
     p.add_argument("--files", type=int, required=True, help="Number of YYYY-MM-DD.md files")
     p.add_argument("--seed", type=int, default=42)

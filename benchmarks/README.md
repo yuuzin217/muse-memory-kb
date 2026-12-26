@@ -1,6 +1,6 @@
-# muse-memory-kb benchmarks
+# md-kb benchmarks
 
-Synthetic corpus and timing harness for comparing SQLite (`muse_memory_kb`) against naive Markdown scan, `grep`, and `ripgrep`.
+Synthetic corpus and timing harness for comparing SQLite (`md_kb`) against naive Markdown scan, `grep`, and `ripgrep`.
 
 ## Quick start
 
@@ -8,7 +8,7 @@ From the repo root, using Python 3.11+ with `sqlite3` (FTS5):
 
 ```bash
 python3 benchmarks/gen_corpus.py --out benchmarks/corpus/scale-58 --files 58
-python3 muse_memory_kb.py build benchmarks/corpus/scale-58 /tmp/bench.db --profile muse
+python3 md_kb.py build benchmarks/corpus/scale-58 /tmp/bench.db --profile daily
 python3 benchmarks/md_scan.py benchmarks/corpus/scale-58 "Redis"
 python3 benchmarks/run_benchmark.py --scales 58
 ```
@@ -24,8 +24,8 @@ Corpus and result artifacts under `benchmarks/corpus/` and `benchmarks/results/`
 
 | Track | SQLite | Markdown scan | grep / rg |
 | ----- | ------ | ------------- | --------- |
-| **A** | `muse_memory_kb.py` CLI (`search` / `get` / `sql`) | `md_scan.py` subprocess | subprocess |
-| **B** | `muse_memory_kb.search` / `get` in-process | `md_scan` import | subprocess Stage 1; in-process Stage 2 |
+| **A** | `md_kb.py` CLI (`search` / `get` / `sql`) | `md_scan.py` subprocess | subprocess |
+| **B** | `md_kb.search` / `get` in-process | `md_scan` import | subprocess Stage 1; in-process Stage 2 |
 
 grep/ripgrep Stage 1 is always subprocess. Track A Stage 2 uses `md_scan --section-body`; Track B uses in-process `extract_section`. grep/rg are omitted from **q7** monthly aggregate. If `rg` is not on `PATH`, ripgrep rows are omitted.
 

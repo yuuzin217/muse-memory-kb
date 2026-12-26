@@ -1,1 +1,1 @@
-"""Synthetic corpus and benchmarks for muse-memory-kb."""
+"""Synthetic corpus and benchmarks for md-kb."""
