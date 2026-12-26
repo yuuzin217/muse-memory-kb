@@ -33,6 +33,8 @@ python3 md_kb.py --help
 
 コマンド名: **`md-kb`**
 
+旧 `muse-memory-kb` から移行する場合は、旧コマンドが残らないよう先に `pip uninstall muse-memory-kb` を実行してください。
+
 ## 使い方（概要）
 
 ### daily プロファイル

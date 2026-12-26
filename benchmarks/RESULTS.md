@@ -6,6 +6,7 @@
 - grep: grep (GNU grep) 3.11
 - ripgrep: ripgrep 14.1.0
 - OS: Linux-7.0.0-58-generic-x86_64-with-glibc2.39
+- Note: Measured at commit 84deecf prior to renaming from muse-memory-kb (identical indexing and search implementation).
 
 ## Reproduce
 

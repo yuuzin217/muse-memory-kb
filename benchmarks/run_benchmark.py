@@ -41,7 +41,7 @@ ORDER BY ym
 """.strip()
 
 PY = os.environ.get("MD_KB_PYTHON", sys.executable)
-MKB_SCRIPT = str(_REPO / "md_kb.py")
+MD_KB_SCRIPT = str(_REPO / "md_kb.py")
 MD_SCAN_SCRIPT = str(_REPO / "benchmarks" / "md_scan.py")
 
 RESULTS_PATH = _REPO / "benchmarks" / "RESULTS.md"
@@ -292,7 +292,7 @@ def _sqlite_api_aggregate(corpus_dir: str, db: str) -> StageOut:
 
 def _sqlite_cli_aggregate(corpus_dir: str, db: str) -> StageOut:
     proc = subprocess.run(
-        [PY, MKB_SCRIPT, "sql", db, MONTHLY_SQL, "--json"],
+        [PY, MD_KB_SCRIPT, "sql", db, MONTHLY_SQL, "--json"],
         capture_output=True,
         text=True,
         check=True,
@@ -481,7 +481,7 @@ def _sqlite_cli_stage1(
     proc = subprocess.run(
         [
             PY,
-            MKB_SCRIPT,
+            MD_KB_SCRIPT,
             "search",
             db,
             *query.split(),
@@ -518,7 +518,7 @@ def _sqlite_cli_stage2(db: str, out: StageOut) -> tuple[str, float]:
     sid = by_key[out.keys[0]]
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [PY, MKB_SCRIPT, "get", db, str(sid), "--json"],
+        [PY, MD_KB_SCRIPT, "get", db, str(sid), "--json"],
         capture_output=True,
         text=True,
         check=True,

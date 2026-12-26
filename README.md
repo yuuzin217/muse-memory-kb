@@ -33,6 +33,8 @@ python3 md_kb.py --help
 
 Console script name: **`md-kb`**.
 
+Upgrading from `muse-memory-kb`: run `pip uninstall muse-memory-kb` first so the old console script does not remain alongside `md-kb`.
+
 ## Quick start
 
 ### Daily logs
